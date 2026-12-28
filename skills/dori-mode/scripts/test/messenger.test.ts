@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { Discord } from "../src/messenger/discord.ts";
 import {
+  fetchHttp,
   type Http,
   type HttpRequest,
   type HttpResponse,
   MessengerError,
+  timeoutOf,
   UnsafeMessageError,
 } from "../src/messenger/http.ts";
 import { Slack } from "../src/messenger/slack.ts";
@@ -196,4 +198,30 @@ test("GET and read-only RPCs carried by POST still back off and retry", async ()
   await new Slack(http, clock, { token: "fixture" }).call("conversations.replies", {});
   expect(seen).toHaveLength(6);
   expect(waited).toEqual([1000, 1000, 1000]);
+});
+
+test("a call that gets no answer ends at its time limit", async () => {
+  using silent = Bun.serve({ port: 0, idleTimeout: 0, fetch: () => new Promise<Response>(() => {}) });
+  const url = silent.url.href;
+  await expect(fetchHttp({ method: "GET", url, timeoutMs: 50 })).rejects.toThrow(/timed out/);
+});
+
+test("a post that gets no answer in time is uncertain and is not sent again; a read says what happened", async () => {
+  const { http, seen } = fakeHttp(() => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  });
+  const slack = new Slack(http, sleeps().clock, { token: "fixture" });
+  await expect(slack.post("C1", "once")).rejects.toThrow(/outcome uncertain/);
+  expect(seen).toHaveLength(1);
+  await expect(slack.call("conversations.replies", {})).rejects.toThrow(/timed out/);
+});
+
+test("a long poll and a file get more time than a plain call", async () => {
+  const { http, seen } = fakeHttp(() => ok({ ok: true, result: [] }));
+  await new Telegram(http, sleeps().clock, "fixture").call("getUpdates", { timeout: 25 });
+  const [poll] = seen.map(timeoutOf);
+  const plain = timeoutOf({ method: "POST", url: "", body: "{}" });
+  expect(poll).toBeGreaterThan(25_000 + 5_000);
+  expect(timeoutOf({ method: "POST", url: "", body: new Uint8Array(1) })).toBeGreaterThan(60_000);
+  expect(plain).toBeLessThan(30_000);
 });

@@ -7,6 +7,8 @@ export type HttpRequest = {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string | FormData | Uint8Array<ArrayBuffer>;
+  /** How long the whole answer may take; without it, timeoutOf decides. */
+  readonly timeoutMs?: number;
 };
 export type HttpResponse = {
   readonly status: number;
@@ -15,8 +17,20 @@ export type HttpResponse = {
 };
 export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 
+const CALL_MS = 15_000;
+const UPLOAD_MS = 300_000;
+
+/** A dead connection answers nothing for ever, and the poll that waits on it hears nobody. A file may take minutes. */
+export const timeoutOf = (req: HttpRequest): number =>
+  req.timeoutMs ?? (req.body === undefined || typeof req.body === "string" ? CALL_MS : UPLOAD_MS);
+
 export const fetchHttp: Http = async (req) => {
-  const res = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body });
+  const res = await fetch(req.url, {
+    method: req.method,
+    headers: req.headers,
+    body: req.body,
+    signal: AbortSignal.timeout(timeoutOf(req)),
+  });
   const headers: Record<string, string> = {};
   res.headers.forEach((v, k) => {
     headers[k.toLowerCase()] = v;
@@ -54,9 +68,13 @@ export const withBackoff = async (
 ): Promise<HttpResponse> => {
   let last: HttpResponse | undefined;
   for (let attempt = 0; attempt < policy.attempts; attempt++) {
-    last = await http(req);
+    const replayable = req.replayable ?? req.method !== "POST";
+    last = await http(req).catch((e: unknown) => {
+      if (replayable || !(e instanceof DOMException && e.name === "TimeoutError")) throw e;
+      throw new MessengerError("no answer in time: outcome uncertain. Check the destination before retrying.", 0);
+    });
     if (last.status !== 429 && last.status < 500) return last;
-    if (last.status >= 500 && !(req.replayable ?? req.method !== "POST"))
+    if (last.status >= 500 && !replayable)
       throw new MessengerError(
         `HTTP ${last.status}: outcome uncertain. Check the destination before retrying.`,
         last.status,

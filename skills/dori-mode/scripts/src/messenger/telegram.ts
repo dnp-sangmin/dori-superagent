@@ -27,6 +27,8 @@ export class Telegram {
       {
         method: "POST",
         replayable: method === "getUpdates",
+        // getUpdates holds its answer back for `timeout` seconds when nothing has come.
+        timeoutMs: 15_000 + 1_000 * Number(params["timeout"] ?? 0),
         url: `${this.base}/bot${this.botToken}/${method}`,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(params),
