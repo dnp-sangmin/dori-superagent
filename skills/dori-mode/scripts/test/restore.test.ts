@@ -80,12 +80,12 @@ test("what is in doubt is named, the exit code says so, and the other lanes come
   expect(r.lines.slice(0, 6)).toEqual([
     "LEFT lane-1: no session is surely its own",
     "LEFT lane-2: it was adopted, so the command to open it with is not known",
-    "LEFT lane-3: its session is open as pid 77, not in hc:t73",
+    "LEFT lane-3: its session is open as pid 77, not in its own terminal",
     "LEFT lane-4: its session belongs to another folder than /repo; correct its cwd in the registry",
-    "LEFT lane-5: it has no terminal on record",
-    "OPENED lane-7 hc:t1",
+    "OPENED lane-5 hc:t1",
+    "OPENED lane-7 hc:t2",
   ]);
-  expect(w.starts()).toHaveLength(1);
+  expect(w.starts()).toHaveLength(2);
 });
 
 test("a terminal that does not answer is a doubt, not a lane that is gone", async () => {
@@ -124,7 +124,7 @@ test("a session someone opens by hand while its terminal is being made is not op
   });
   expect(w.starts()).toEqual([]);
   expect(w.world.terminals["t1"]).toBeUndefined();
-  expect((await d.registry.read("lane-1"))?.pane).toBe("t71");
+  expect((await d.registry.read("lane-1"))?.pane).toBeUndefined();
 });
 
 test("a lane closed or paused while its terminal is being made is not started", async () => {

@@ -6,12 +6,12 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
-import type { FlowDeps } from "./done-flow.ts";
+import { type FlowDeps, openedFor } from "./done-flow.ts";
 import { LockHeldError, underLock } from "./heavy-lock.ts";
-import { statusOf } from "./registry.ts";
+import { sessionOf, statusOf } from "./registry.ts";
 import { openLane } from "./restore-open.ts";
 import { agentIn, type Found, planRestore, type RestoreOptions } from "./restore-plan.ts";
-import { runtimesOf } from "./run.ts";
+import { iso, runtimesOf } from "./run.ts";
 
 /** Lanes opened together: twenty agents starting at once kept every one of them from answering for minutes. */
 const BATCH = 3;
@@ -42,6 +42,31 @@ export const restoreLanes = async (deps: RestoreDeps, options: RestoreOptions = 
   }
 };
 
+/**
+ * hc counts from the start again after a restart, so a lane's old id is somebody else's terminal by now, or will be as soon
+ * as lanes are opened. An id whose terminal is gone or lacks the lane's label is taken off the record before anything is
+ * opened: a lane without a terminal is sent nothing, has nothing closed, and is found by no terminal.
+ */
+const forgetOldIds = async ({ registry, run, clock }: RestoreDeps): Promise<void> => {
+  for (const { key } of (await registry.scan()).lanes) {
+    const listed = await registry.read(key);
+    const ref = listed ? sessionOf(listed) : undefined;
+    if (ref?.runtime !== "hc") continue;
+    const owner = await openedFor(run, ref).catch(() => key); // no answer changes nothing; the plan names it
+    const lane = await registry.read(key);
+    if (!lane || statusOf(lane) === "closed" || owner === key) continue;
+    // An adopted terminal has whatever label it had: only that it is gone says something.
+    if (lane.model === undefined && owner !== undefined) continue;
+    const { sessionRef: now, pane: _pane, tab: _tab, ...kept } = lane;
+    if (!now || formatRef(now) !== formatRef(ref)) continue;
+    const note = `its terminal ${formatRef(ref)} is ${owner === undefined ? "gone" : "not its own any more"}`;
+    await registry.write({
+      ...kept,
+      history: [...(lane.history ?? []), { at: iso(clock), status: statusOf(lane), note }],
+    });
+  }
+};
+
 const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<Restored> => {
   const rts = runtimesOf(deps);
   const { clock } = deps;
@@ -60,6 +85,7 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
       await clock.sleep(POLL_MS);
     }
   }
+  if (!options.dryRun) await forgetOldIds(deps);
   let plan = await planRestore(deps, options);
   for (let i = 0; plan.unsettled && i < SETTLE_TRIES; i++) {
     await clock.sleep(POLL_MS);

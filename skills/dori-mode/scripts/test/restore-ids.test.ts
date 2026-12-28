@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
-import { closeLane, objectDone } from "../src/done-flow.ts";
-import { restoreLanes } from "../src/restore.ts";
+import { claimDone, closeLane, objectDone } from "../src/done-flow.ts";
+import { freshnessTick } from "../src/freshness.ts";
+import { pauseLane, resumeLane } from "../src/pause.ts";
+import type { Lane } from "../src/registry.ts";
+import { type RestoreDeps, restoreLanes } from "../src/restore.ts";
 import { hcSent } from "./fakes.ts";
 import { hcTerm } from "./hc-runner.ts";
 import { lane, plain, restoreWorld, type RestoreWorld } from "./restore-world.ts";
@@ -25,20 +28,49 @@ test("an old id that is another lane's, the lead's or a person's terminal by now
   expect(["t71", "t72", "t73"].map((id) => w.world.terminals[id]?.state)).toEqual(["live", "live", "live"]);
 });
 
-test("a lane never gets an id that another lane's record or the lead has, so nothing meant for those reaches it", async () => {
-  const at = (id: string) => ({ pane: id, sessionRef: { runtime: "hc" as const, id } });
-  const finished = lane(2, { status: "done-claimed", ...at("t1") });
-  await w.register(lane(1), finished, lane(3, { status: "paused", ...at("t2") }), lane(4, at("t4")));
+// Every way that sends to a lane's terminal, closes it or finds a lane by it, for each lane restore does not open and each
+// one who can have its old id by then.
+const PATHS: Readonly<Record<string, (d: RestoreDeps, l: Lane) => Promise<unknown>>> = {
+  objectDone: (d, l) => objectDone(d, l, ["no PR"]),
+  claimDone: (d, l) => claimDone(d, l, "evidence"),
+  pause: (d, l) => pauseLane(d, l, "wait"),
+  resume: (d, l) => resumeLane(d, l, "go"),
+  freshness: (d) => freshnessTick({ ...d, clock: { ...d.clock, now: () => d.clock.now() + 86_400_000 } }, "/home/test"),
+  bySession: async (d, l) => expect((await d.registry.bySession({ runtime: "hc", id: "t1" }))?.key).not.toBe(l.key),
+  close: (d, l) => closeLane(d, l, "done"),
+};
+const { session: _session, ...lost } = lane(2);
+const KINDS: Readonly<Record<string, Lane>> = {
+  paused: lane(2, { status: "paused" }),
+  "done-claimed": lane(2, { status: "done-claimed" }),
+  left: lost,
+};
+for (const holder of ["another lane", "a terminal without a label", "a role", "nobody"])
+  for (const [kind, old] of Object.entries(KINDS))
+    for (const [path, call] of Object.entries(PATHS))
+      test(`${path} on a ${kind} lane reaches nobody when its old id is that of ${holder}`, async () => {
+        const id = holder === "nobody" ? "t60" : "t1";
+        if (holder === "a terminal without a label") w.world.terminals["t1"] = hcTerm();
+        if (holder === "a role") w.world.terminals["t1"] = hcTerm({ labels: { "dori.role": "duty" } });
+        await w.register(lane(1), { ...old, pane: id, sessionRef: { runtime: "hc", id } });
+        const d = w.deps();
+        await restoreLanes(d);
+        if (holder === "another lane") expect((await d.registry.read("lane-1"))?.pane).toBe("t1");
+        await d.registry.write({ ...((await d.registry.read("lane-1")) ?? lane(1)), lastReplyAt: 9e15 });
+        const live = () => Object.entries(w.world.terminals).flatMap(([at, t]) => (t.state === "live" ? [at] : []));
+        const before = { sent: hcSent(w.world).length, live: live() };
+        const now = await d.registry.read("lane-2");
+        if (!now) throw new Error("lane-2 is gone");
+        await call(d, now);
+        expect({ sent: hcSent(w.world).length, live: live() }).toEqual(before);
+      });
+
+test("a reopened lane does not get the id the lead had: briefs still name it", async () => {
+  await w.register(lane(1));
   const d = w.deps();
-  const r = await restoreLanes({ ...d, config: { ...d.config, leadPane: "t3" } });
-  expect(r.exitCode).toBe(0);
-  const live = Object.entries(w.world.terminals).filter(([, t]) => t.state === "live");
-  expect(live).toHaveLength(2); // the ones that got a taken id are closed again
-  const ids = new Set(live.map(([id]) => id));
-  for (const id of ["t1", "t2", "t3"]) expect(ids.has(id)).toBe(false);
-  const sent = hcSent(w.world).length;
-  await objectDone(d, finished, ["no PR"]);
-  expect(hcSent(w.world)).toHaveLength(sent);
+  await restoreLanes({ ...d, config: { ...d.config, leadPane: "t1" } });
+  expect((await d.registry.read("lane-1"))?.pane).toBe("t2");
+  expect(w.world.terminals["t1"]?.state).not.toBe("live");
 });
 
 test("closing a done lane does not end a terminal that is a role's or a person's by now", async () => {

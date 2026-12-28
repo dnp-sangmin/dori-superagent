@@ -54,7 +54,8 @@ export const agentIn = async (rts: ChosenRuntimes, ref: SessionRef): Promise<{ s
 /** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
 export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
 
-export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };
+/** `ref`: the lane's old terminal, if its record still names one. */
+export type Found = { readonly lane: Lane; readonly ref?: SessionRef; readonly session: string };
 /** `unsettled`: something was left for what may be over in a moment, so it is worth another look. */
 export type Plan = { readonly toOpen: Found[]; readonly lines: string[]; readonly unsettled: boolean };
 /** `dryRun` names what would be done. `paused` opens paused lanes too. */
@@ -131,15 +132,14 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
     if (status === "closed" || lane.key === RESERVED_LANE_KEY) return;
     if (status === "done-claimed" || status === "verified-done")
       return void lines.push(`SKIPPED ${lane.key} is ${status}`);
-    if (!ref) return left("it has no terminal on record");
-    if (AGENT_SESSION_KINDS.has(ref.runtime))
+    if (ref && AGENT_SESSION_KINDS.has(ref.runtime))
       return void lines.push(`SKIPPED ${lane.key} lives in ${ref.runtime}, which keeps its sessions`);
     const session = sessionFor(lane);
-    const found = await lookIn(ref, lane, session);
-    if (found === "live") return void lines.push(`LIVE ${lane.key} ${formatRef(ref)}`);
+    const found = ref ? await lookIn(ref, lane, session) : "none";
+    if (ref && found === "live") return void lines.push(`LIVE ${lane.key} ${formatRef(ref)}`);
     if (typeof found === "object" && "doubt" in found) {
       unsettled ||= found.passing === true;
-      return left(`${formatRef(ref)}: ${found.doubt}`);
+      return left(`${ref ? formatRef(ref) : ""}: ${found.doubt}`);
     }
     // Whoever paused it may have ended its agent on purpose, or gone on with the session on another machine.
     if (status === "paused" && !options.paused)
@@ -147,18 +147,18 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
     if (lane.model === undefined) return left("it was adopted, so the command to open it with is not known");
     // Also a lane that `dori launch` is just opening: it writes the lane down before omo writes a session.
     if (!session) return left("no session is surely its own");
-    const bare = found === "none" ? undefined : found;
+    const bare = typeof found === "object" ? found : undefined;
     const other = runningAs(table, lane, session, bare?.bare);
     if (other) {
       // Often its old agent on the way out: a runtime that is stopped does not wait for all of them.
       unsettled = true;
-      return left(`its session is open as pid ${other.pid}, not in ${formatRef(ref)}`);
+      return left(`its session is open as pid ${other.pid}, not in its own terminal`);
     }
     if (sessionElsewhere(config.sessionsDir, cwdOf(lane), session))
       return left(`its session belongs to another folder than ${cwdOf(lane)}; correct its cwd in the registry`);
     if (options.dryRun)
       lines.push(`WOULD_OPEN ${lane.key} session=${session}${bare ? " in place of the omo herdr reopened" : ""}`);
-    else toOpen.push({ lane, ref, session });
+    else toOpen.push({ lane, ...(ref ? { ref } : {}), session });
   };
   for (const lane of lanes.sort((a, b) => a.key.localeCompare(b.key))) {
     try {

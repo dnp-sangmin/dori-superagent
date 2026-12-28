@@ -54,7 +54,7 @@ test("a bare omo is not closed in a long turn, for a paused lane, in the lead's 
     "LEFT lane-1: its session runs in herdr:w1:p1, which is also the lead's or another lane's",
   );
   expect(await left({ ps: `77 1 omo --session ${sid(1)}` })).toBe(
-    "LEFT lane-1: its session is open as pid 77, not in herdr:w1:p1",
+    "LEFT lane-1: its session is open as pid 77, not in its own terminal",
   );
   await w.register(inPane(1, "w1:p1"), { ...inPane(1, "w1:p1"), status: "paused" });
   expect(await left()).toBe("SKIPPED lane-1 is paused; dori restore --paused opens it");
