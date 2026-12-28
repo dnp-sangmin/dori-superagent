@@ -14,7 +14,7 @@ import { quoteForPane } from "./launch-footer.ts";
 import { resumeGoal } from "./pause.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
 import { clearOld, dropEmpty } from "./restore-clear.ts";
-import { type Found, planRestore } from "./restore-plan.ts";
+import { type Found, planRestore, runningAs } from "./restore-plan.ts";
 import { tellLead } from "./restore-lead.ts";
 import { busy, Journal } from "./restore-state.ts";
 import { Reports } from "./reports.ts";
@@ -124,6 +124,9 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     try {
       await clearOld(deps, rts, found);
       latest = await current(found);
+      // Minutes may lie between the plan and this batch, and a person may have opened the session by hand.
+      const other = runningAs(await procTable(deps.run), latest, session);
+      if (other) throw new Error(`ELSEWHERE by now, as pid ${other.pid}; left alone`);
     } catch (e) {
       await runtime.close(ref, "container");
       throw e;
@@ -144,7 +147,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     journal.set(lane.key, { opened: formatRef(ref), mark });
     const argv = [
       ...fill(
-        config.agentCommand.filter((part) => part !== "{prompt}"),
+        config.agentCommand.filter((part) => !part.includes("{prompt}")),
         { model },
       ),
       "--session",

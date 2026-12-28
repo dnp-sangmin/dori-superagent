@@ -104,3 +104,41 @@ test("a session that runs in a pane restore may not close is not opened a second
   expect(r.lines[0]).toStartWith("FAILED lane-1 its session runs in herdr:w1:p1");
   expect(done(w, "run")).toEqual([]);
 });
+
+test("a lane on a runtime that does not answer waits for it; one on a runtime this machine no longer has moves", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const d = w.deps(); // new lanes open on hc
+  const herdrSays =
+    (code: number): Runner =>
+    async (argv, opts) =>
+      argv[0] === "herdr" ? { code, out: "", err: "server_unavailable" } : d.run(argv, opts);
+
+  const down = await restoreLanes({ ...d, run: herdrSays(1) });
+  expect(down.exitCode).toBe(1);
+  expect(down.lines[0]).toStartWith("UNREADABLE lane-1 herdr:w1:p1");
+  expect(w.starts()).toEqual([]);
+
+  expect((await restoreLanes({ ...d, run: herdrSays(127) })).lines).toEqual(["WOKEN lane-1 hc:t1"]);
+});
+
+test("a session someone opens by hand while its terminal is being made is not opened a second time", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const run: Runner = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    if (argv[2] === "run") w.hands.table += `\n77 1 omo --session ${sid(1)}`;
+    return answer;
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.lines).toEqual(["FAILED lane-1 ELSEWHERE by now, as pid 77; left alone"]);
+  expect(w.starts()).toEqual([]);
+  expect(w.world.terminals["t1"]).toBeUndefined();
+});
+
+test("a bare omo is known by a session file whose folder has a space in its name", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const cmd = `/x/omo --session ${sessionPath(1).replace("--repo--", "--my repo--")}`;
+  const r = await restoreLanes(herdr(w, [{ id: "w1:p1", cmd }]));
+  expect(r.lines).toEqual(["WOKEN lane-1 herdr:w1:p51"]);
+  expect(done(w, "close")).toEqual(["w1:p1"]);
+});

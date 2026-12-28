@@ -1,7 +1,7 @@
 import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { statusOf } from "./registry.ts";
-import { CLOSABLE, type Found, isBare } from "./restore-plan.ts";
+import { CLOSABLE, type Found, installed, isBare } from "./restore-plan.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { procTable, resolveSession } from "./session-id.ts";
 
@@ -21,10 +21,9 @@ export const clearOld = async (
   const seen = await rts
     .for(old)
     .probe(old)
-    .catch((e: unknown) => {
-      // The lane moves to another runtime, and the one it was in is no longer there to ask.
-      if (old.runtime !== rts.lane.kind) return undefined;
-      throw e;
+    .catch(async (e: unknown) => {
+      if (await installed({ run }, old)) throw e;
+      return undefined;
     });
   if (!seen || seen.status === "gone") return;
   const table = await procTable(run);

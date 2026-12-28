@@ -2,6 +2,7 @@
 import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { statusOf } from "./registry.ts";
+import { hcLabels } from "./restore-plan.ts";
 import type { Journal } from "./restore-state.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
@@ -21,7 +22,7 @@ const leadNews = (
 
 /** The lead hears once what came back and what did not; a run that found every lane in place says nothing. */
 export const tellLead = async (
-  { config, clock, registry }: FlowDeps,
+  { run, config, clock, registry }: FlowDeps,
   rts: ChosenRuntimes,
   journal: Journal,
   lines: string[],
@@ -33,13 +34,14 @@ export const tellLead = async (
   const text = [journal.owed, quiet || journal.owed?.includes(news) ? undefined : news].filter(Boolean).join(" ");
   if (!text) return;
   const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
-  // hc gives old ids out again: the lead's may be a lane's by now.
+  // hc gives old ids out again: the lead's may be another role's or a lane's by now.
+  const role = (await hcLabels({ run }, lead))["dori.role"];
   const taken = (await registry.scan()).lanes.find(
     (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
   );
-  if (taken) {
+  if (taken || (role !== undefined && role !== "lead")) {
     journal.owed = text;
-    return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is lane ${taken.key} now`);
+    return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is ${taken ? `lane ${taken.key}` : role} now`);
   }
   if ((await sendVerified(rts, clock, lead, text)) === "failed") {
     journal.owed = text;

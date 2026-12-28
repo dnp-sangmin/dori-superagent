@@ -2,11 +2,19 @@
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession, sessionNamesLane } from "./goal-record.ts";
-import { type Lane, sessionOf, statusOf } from "./registry.ts";
+import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
 import type { Journal } from "./restore-state.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { type Proc, procTable, resolveSession, type SessionHit } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
+
+/** The process that is this lane's agent, or holds its session, wherever it runs. */
+export const runningAs = (table: readonly Proc[], lane: Lane, session: string | undefined): Proc | undefined =>
+  table.find((p) => names(p.cmd, lane, session));
+
+/** False when a runtime is not on this machine at all: then none of its lanes can still run in it. */
+export const installed = async (deps: Pick<FlowDeps, "run">, ref: SessionRef): Promise<boolean> =>
+  (await deps.run([ref.runtime, "--version"])).code !== 127;
 
 const names = (cmd: string, lane: Lane, session: string | undefined): boolean =>
   (session !== undefined && cmd.includes(session)) || cmd.includes(`You are the ${lane.key} lane; report as`);
@@ -18,21 +26,19 @@ const names = (cmd: string, lane: Lane, session: string | undefined): boolean =>
  */
 export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | undefined): boolean =>
   ref.runtime === "herdr" &&
-  /(?:^|\/)omo --session \S+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
+  /(?:^|\/)omo --session .+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
 
 /** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
 export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
 
-/**
- * True when hc labels the terminal as something else than this lane. hc gives old ids out again after a restart, and
- * the roles are opened before the lanes.
- */
-const isAnothers = async (deps: FlowDeps, old: SessionRef, lane: Lane): Promise<boolean> => {
-  if (old.runtime !== "hc") return false;
-  const got = await deps.run(["hc", "--json", "get", old.id]);
-  if (got.code !== 0) return false;
-  const { labels } = JSON.parse(got.out) as { labels?: Record<string, string> };
-  return labels?.["dori.role"] !== undefined && labels["dori.lane"] !== lane.key;
+/** The labels dori gave an hc terminal; none for herdr, or when hc cannot say. hc gives old ids out again after a restart. */
+export const hcLabels = async (
+  deps: Pick<FlowDeps, "run">,
+  ref: SessionRef,
+): Promise<Readonly<Record<string, string>>> => {
+  if (ref.runtime !== "hc") return {};
+  const got = await deps.run(["hc", "--json", "get", ref.id]);
+  return got.code === 0 ? ((JSON.parse(got.out) as { labels?: Record<string, string> }).labels ?? {}) : {};
 };
 
 /** `ref` is where the lane was (to open) or is (to wake). */
@@ -92,7 +98,8 @@ export const planRestore = async (
   const look = async (lane: Lane): Promise<void> => {
     const status = statusOf(lane);
     const old = sessionOf(lane);
-    if (status === "closed") return;
+    // An old record of the lead is no lane.
+    if (status === "closed" || lane.key === RESERVED_LANE_KEY) return;
     if (status === "done-claimed" || status === "verified-done") {
       lines.push(`SKIPPED ${lane.key} is ${status}`);
       return;
@@ -102,9 +109,13 @@ export const planRestore = async (
       return;
     }
     const session = sessionFor(lane);
-    const reused = await isAnothers(deps, old, lane);
+    // The roles are opened before the lanes, so one of them may have this lane's old id.
+    const labels = await hcLabels(deps, old);
+    const reused = labels["dori.role"] !== undefined && labels["dori.lane"] !== lane.key;
     const { status: agent, error } = reused ? {} : await statusLookup(rts, old);
-    if (error && old.runtime === rts.lane.kind) {
+    // No answer is no word that the lane is gone: herdr, once it is up, brings its agents back by itself.
+    if (error && (await installed(deps, old))) {
+      unsettled = true;
       fail(`UNREADABLE ${lane.key} ${formatRef(old)}: ${error}`.slice(0, 300));
       return;
     }
@@ -161,7 +172,7 @@ export const planRestore = async (
     // Opened by a run that was cut off right after: its shell may be about to start omo, so look again for a while.
     const step = journal.of(lane.key, old);
     if (!reused && step && !step.woken && (await rts.for(old).probe(old)).status !== "gone") unsettled = true;
-    const elsewhere = table.find((p) => names(p.cmd, lane, session));
+    const elsewhere = runningAs(table, lane, session);
     if (elsewhere)
       fail(`ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, not in ${formatRef(old)}; left alone`);
     else if (!session)
