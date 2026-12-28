@@ -85,14 +85,18 @@ export const bootCheck = async (deps: BootDeps): Promise<{ exitCode: number; lin
   if (deps.config.laneRuntime) lines.push(`LANE_RUNTIME ${deps.config.laneRuntime} (from config)`);
   if (deps.config.leadRuntime) lines.push(`LEAD_RUNTIME ${deps.config.leadRuntime} (from config)`);
   // Without its runtime or its agent a session ends at a bare shell with no reason. A host lane runs omo itself.
-  const laneKind = deps.config.laneRuntime ?? rts.choice?.kind;
-  const needs = new Map([[rts.choice?.kind as string | undefined, "the lead and the loops cannot start"]]);
-  for (const program of laneKind === "omo-host" ? ["omo"] : [laneKind, deps.config.agentCommand[0]])
-    needs.set(program, "no lane can start");
-  for (const [program, loss] of needs) {
+  const kind = rts.choice?.kind;
+  const { laneRuntime = kind, leadRuntime = kind, agentCommand } = deps.config;
+  const needs: Record<string, (string | undefined)[]> = {
+    lead: [leadRuntime === "omo-host" ? "omo" : leadRuntime],
+    loops: [kind],
+    lanes: laneRuntime === "omo-host" ? ["omo"] : [laneRuntime, agentCommand[0]],
+  };
+  for (const program of new Set(Object.values(needs).flat())) {
     if (!program || deps.onPath?.(program) !== false) continue;
     failed = true;
-    lines.push(`MISSING ${shellQuote(program)}: not on PATH, so ${loss}`);
+    const who = Object.entries(needs).flatMap(([name, programs]) => (programs.includes(program) ? [name] : []));
+    lines.push(`MISSING ${shellQuote(program)}: not on PATH, needed by ${who.join(", ")}`);
   }
   const lanes: BootLane[] = [];
   const journals: string[] = [];

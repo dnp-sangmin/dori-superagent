@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { setup } from "./install-setup.ts";
 
 const program = (path: string, body: string): void => {
@@ -53,11 +53,12 @@ test("a dori of someone else's in ~/.local/bin is left alone, also behind a link
   expect(r.code).toBe(0);
   expect(run(local)).toBe("theirs");
   expect(r.err).toContain(local);
+  expect(r.out).not.toContain(".local/bin");
 });
 
 test("another dori on PATH gets no second one; the one in Bun's folder is not enough, since other shells miss it", () => {
   const { bin, home, bunBin, install, local } = freshBun();
-  const path = `${bin}:${dirname(Bun.which("git") ?? "/usr/bin/git")}:/usr/bin:/bin`;
+  const path = `${bin}:/usr/bin:/bin`;
   program(join(bin, "dori"), "exit 0");
   expect(install().code).toBe(0);
   expect(existsSync(local)).toBe(false);

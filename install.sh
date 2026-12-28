@@ -90,13 +90,13 @@ if [ -x "$bun_bin/dori" ] && [[ -z "$found" || "$found" == "$bun_bin/dori" || "$
     printf '#!/bin/sh\n%s\nPATH="$PATH:%s:%s:%s" exec "%s" "$@"\n' "# written by dori's install.sh" \
       "${local_dori%/*}" "$(dirname "$(command -v bun)")" "$bun_bin" "$bun_bin/dori" >"$local_dori"
     chmod +x "$local_dori"
+    case ":$path_before:" in *":${local_dori%/*}:"*) ;; *)
+      echo "If a new shell does not find dori, add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\""
+      echo "ssh commands, systemd and cron read no profile: call $local_dori there" ;;
+    esac
   else
     echo "$local_dori is not from this installer; leaving it alone. Dori's own command is $bun_bin/dori" >&2
   fi
-  case ":$path_before:" in *":${local_dori%/*}:"*) ;; *)
-    echo "If a new shell does not find dori, add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\""
-    echo "ssh commands, systemd and cron read no profile: call $local_dori there" ;;
-  esac
 fi
 
 mkdir -p "$HOME/.dori"

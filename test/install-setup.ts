@@ -1,7 +1,16 @@
 import { afterEach } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 // The real install.sh over a checkout of a local upstream; a stub `bun` stands in for `bun install` and `bun link`,
 // and a stub `curl` serves a stand-in Doriterm installer that records how it was run.
@@ -15,7 +24,6 @@ const gitEnv = {
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@example.com",
 };
-const gitDir = dirname(Bun.which("git") ?? "/usr/bin/git");
 const roots: string[] = [];
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -45,6 +53,7 @@ export function setup() {
   git(root, "clone", "-q", upstream, src);
   mkdirSync(home);
   mkdirSync(bin);
+  symlinkSync(Bun.which("git") ?? "/usr/bin/git", join(bin, "git"));
   writeFileSync(join(bin, "bun"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(bin, "bun"), 0o755);
   // Prints a script that records its arguments; DORITERM_FAIL=1 makes that script fail like a broken install would.
@@ -66,8 +75,8 @@ export function setup() {
         XDG_CONFIG_HOME: join(home, ".config"),
         DORI_SRC: src,
         SKILLS_DIR: join(home, "skills"),
-        // Only the system directories beside the stubs, so a doriface-host on the developer's PATH is not seen.
-        PATH: `${bin}:${gitDir}:/usr/bin:/bin`,
+        // Only the system directories beside the stubs, so nothing else on the developer's PATH is seen.
+        PATH: `${bin}:/usr/bin:/bin`,
         DORI_NO_DORITERM: "1",
         BUN_INSTALL: "",
         ...env,
