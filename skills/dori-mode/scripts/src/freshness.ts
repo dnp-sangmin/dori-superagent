@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 
+import { hasUnsentText } from "./composer.ts";
 import { fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { checkPausedLane } from "./pause.ts";
@@ -183,14 +184,15 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     const heard = Math.max(lastHeard(lane), progress?.lastReport ? Date.parse(progress.lastReport.at) : 0);
     const silentMin = Math.round((now - heard) / 60_000);
     if (running && silentMin >= deps.config.nudgeAfterMin && (lane.lastNudgeAt ?? 0) < heard) {
-      const delivery = await sendVerified(
-        runtimesOf(deps),
-        deps.clock,
-        ref,
-        `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`,
-      );
+      // Typed text goes out with whatever already stands in the input, so someone's unsent text holds the nudge.
+      const screen = await readScreen(runtimesOf(deps), ref).catch(() => undefined);
+      const held = screen !== undefined && hasUnsentText(screen);
+      const text = `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`;
+      const delivery =
+        held || screen === undefined ? "failed" : await sendVerified(runtimesOf(deps), deps.clock, ref, text);
       await deps.registry.patchOpen(lane.key, { lastNudgeAt: now });
-      acts.push({ kind: "nudged", lane: lane.key, detail: `${silentMin} min silent, delivery ${delivery}` });
+      const detail = held ? "not nudged: unsent text stands in its input" : `delivery ${delivery}`;
+      acts.push({ kind: held ? "warning" : "nudged", lane: lane.key, detail: `${silentMin} min silent, ${detail}` });
     }
     const hook = deps.config.hooks.threadReply;
     // The post waits for the thread to be quiet, not the lane: a report resets the nudge clock only, so a lane that
