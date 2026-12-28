@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { freshnessTick } from "../src/freshness.ts";
+import { pauseLane } from "../src/pause.ts";
 import { Reports } from "../src/reports.ts";
 import type { Lane } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
@@ -129,3 +130,30 @@ test("an adopted lane whose pane is gone does not end the sweep of the lanes aft
   const acts = await freshnessTick(deps, "/home/test");
   expect(acts.filter((a) => a.kind === "nudged").map((a) => a.lane)).toEqual(["a-gone", "b-here"]);
 });
+
+test.each([
+  ["a failed turn", "error", box("", FAILED)],
+  ["a goal at its cap", "blocked", CAPPED + box("", CAP)],
+])(
+  "%s: a pause holds although the goal command shows no answer, and nothing wakes the lane",
+  async (_name, state_, tail) => {
+    reports.report(lane.key, "milestone", "started", T0);
+    const world = newWorld();
+    world.terminals = { t7: hcTerm({ status: { state: state_ }, screen: PROVIDER_FAILED + tail }) };
+    const clock = fakeClock(T0);
+    const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20 });
+    await deps.registry.write(lane);
+    expect((await pauseLane(deps, lane, "wait")).code).toBe(0);
+    expect(
+      world.calls
+        .splice(0)
+        .filter((c) => c.includes("send"))
+        .map((c) => c.at(-1)),
+    ).toEqual(["/goal pause"]);
+    for (const min of [25, 50, 75]) {
+      clock.at = T0 + min * MIN;
+      await freshnessTick(deps, "/home/test");
+    }
+    expect(world.calls.filter((c) => c.includes("send"))).toEqual([]);
+  },
+);

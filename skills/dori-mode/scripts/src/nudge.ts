@@ -6,13 +6,13 @@ import { runtimesOf } from "./run.ts";
 import { readScreen, sendVerified } from "./sessions.ts";
 
 type Ref = Parameters<typeof sendVerified>[2];
-/** A pane that cannot be read shows nothing here: one lane whose pane is gone must not end the sweep of the others. */
-const screenOf = async (deps: FlowDeps, ref: Ref): Promise<string> => {
+/** Undefined when the pane cannot be read: one lane whose pane is gone must not end the sweep of the others. */
+const screenOf = async (deps: FlowDeps, ref: Ref): Promise<string | undefined> => {
   try {
     return await readScreen(runtimesOf(deps), ref);
   } catch (e) {
     console.error(`freshness ${ref.id}: ${e instanceof Error ? e.message : String(e)}`);
-    return "";
+    return undefined;
   }
 };
 
@@ -22,14 +22,16 @@ type Sweep = { readonly deps: FlowDeps; readonly ref: Ref; readonly now: number;
 export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane, silentMin: number): Promise<Lane> => {
   const rts = runtimesOf(deps);
   const lane = { ...record, lastNudgeAt: now };
-  if (hasDraft(await screenOf(deps, ref))) {
+  const screen = await screenOf(deps, ref);
+  if (screen !== undefined && hasDraft(screen)) {
     await deps.registry.write(lane);
     const detail = `${silentMin} min silent and not nudged: unsent text stands in its input`;
     acts.push({ kind: "warning", lane: lane.key, detail });
     return lane;
   }
   const text = `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`;
-  const delivery = await sendVerified(rts, deps.clock, ref, text);
+  // What cannot be read may hold a draft: nothing is typed.
+  const delivery = screen === undefined ? "failed" : await sendVerified(rts, deps.clock, ref, text);
   await deps.registry.write(lane);
   acts.push({ kind: "nudged", lane: lane.key, detail: `${silentMin} min silent, delivery ${delivery}` });
   return lane;
@@ -39,7 +41,8 @@ export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane,
 export const wakeLane = async ({ deps, ref, now, acts }: Sweep, record: Lane): Promise<void> => {
   if (now - (record.lastWakeAt ?? 0) < deps.config.nudgeAfterMin * 60_000) return;
   // Read here, not earlier in the sweep: someone may have come to the pane or paused the lane since.
-  if (!stoppedByProvider(await screenOf(deps, ref))) return;
+  const screen = await screenOf(deps, ref);
+  if (screen === undefined || !stoppedByProvider(screen)) return;
   const open = await deps.registry.read(record.key);
   if (!open || statusOf(open) !== "working") return;
   const text =
