@@ -158,12 +158,11 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       const held = (await looks.get(role)) ?? "gone";
       if (held instanceof Error) throw held;
       const mine = sessions[role];
-      // Only what herdr put there is replaced: the role's own conversation, or the shell it left where the role was.
-      const replaced =
-        old?.runtime === "herdr" &&
-        (held === "shell" ||
-          (typeof held === "object" && held.reopened === mine?.id && mine.refs.includes(refText(old))));
-      if (old && held !== "gone" && !replaced) {
+      const reopened =
+        old !== undefined && typeof held === "object" && held.reopened === mine?.id && mine.refs.includes(refText(old));
+      // The role is not there any more: herdr puts a shell where it was.
+      const ended = held === "gone" || (held === "shell" && old?.runtime === "herdr");
+      if (old && !ended && !reopened) {
         // A stored role ref has no group; a role opened beside this one needs it.
         const group = old.runtime === "herdr" ? old.id.slice(0, old.id.indexOf(":")) : groupId(d.store.root);
         opened[role] = { ...old, group: old.group ?? group };
@@ -175,7 +174,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
       const at = known?.cwd ?? cwd;
       if (!isDirectory(at)) throw new Error(`no directory ${at}`);
-      if (known && (await holders(d, known.id)) > (typeof held === "object" ? 1 : 0))
+      if (known && (await holders(d, known.id)) > (reopened ? 1 : 0))
         throw new Error(`an agent runs its session ${known.id} in another terminal; close that one`);
       const id = known?.id ?? randomUUID();
       const record = (...refs: (SessionRef | undefined)[]): void => {
@@ -184,8 +183,9 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       };
       // Written before the agent opens under this id, so a run that is cut off still knows it.
       record(old);
-      if (old && own && replaced) {
-        if (typeof held === "object") await turnOver(own, old, sleep);
+      // Two agents would write one conversation. Nothing else is closed: a pane id alone does not say whose shell it is.
+      if (old && own && reopened) {
+        await turnOver(own, old, sleep);
         await own.close(old, "session");
         // A closed omo takes a moment to end.
         for (let i = 0; known && (await holders(d, known.id)) > 0; i++) {

@@ -17,8 +17,8 @@ import { statusLookup } from "./sessions.ts";
 /** Lanes opened together: twenty agents starting at once kept every one of them from answering for minutes. */
 const BATCH = 3;
 const POLL_MS = 2_000;
-const CALL_MS = 60_000;
-const RUNTIME_TRIES = 30;
+const CALL_MS = 20_000;
+const RUNTIME_WAIT_MS = 60_000;
 const SETTLE_TRIES = 10;
 /** An agent gets at least as long to show as `dori launch` gives it. */
 const FIRST_CHECK_SECONDS = 20;
@@ -50,12 +50,14 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
   const unclosed = (await deps.registry.scan()).lanes.filter((lane) => statusOf(lane) !== "closed");
   const pane = unclosed.map(sessionOf).find((ref) => ref?.runtime === "herdr");
   // After a boot this can run before herdr does; nothing below means anything until it answers.
-  for (let attempt = 1; pane; attempt++) {
+  const end = clock.now() + RUNTIME_WAIT_MS;
+  for (let waited = POLL_MS; pane; waited += POLL_MS) {
     try {
       await rts.for(pane).list();
       break;
     } catch (e) {
-      if (attempt >= RUNTIME_TRIES) return { exitCode: 1, lines: [`RESTORE herdr does not answer: ${reasonOf(e)}`] };
+      if (waited >= RUNTIME_WAIT_MS || clock.now() >= end)
+        return { exitCode: 1, lines: [`RESTORE herdr does not answer: ${reasonOf(e)}`] };
       await clock.sleep(POLL_MS);
     }
   }
@@ -90,7 +92,8 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
 const notUp = async (deps: RestoreDeps, ref: SessionRef): Promise<string | undefined> => {
   const runtime = runtimesOf(deps).for(ref);
   const seconds = Math.max(FIRST_CHECK_SECONDS, deps.config.startupWaitSeconds);
-  for (let waited = 0; waited < seconds * 1_000; waited += POLL_MS) {
+  const end = deps.clock.now() + seconds * 1_000;
+  for (let waited = 0; waited < seconds * 1_000 && deps.clock.now() < end; waited += POLL_MS) {
     const { status } = await statusLookup(runtimesOf(deps), ref);
     if (status === "blocked" || status === "error")
       return `is open in ${formatRef(ref)} and ${status}; look at its screen`;

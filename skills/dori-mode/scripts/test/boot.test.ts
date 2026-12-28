@@ -168,7 +168,7 @@ test("boot names the paused lanes, and says nothing when there are none", async 
   expect((await bootCheck(deps)).lines.join("\n")).not.toContain("PAUSED");
   for (const key of ["b", "a"]) await deps.registry.write(lane(key, "paused"));
   expect((await bootCheck(deps)).lines).toContain(
-    "PAUSED a b (dori restore --paused opens one without an agent, dori resume ends the pause)",
+    "PAUSED a b (dori restore --paused opens a herdr lane without an agent, dori resume ends the pause)",
   );
 });
 

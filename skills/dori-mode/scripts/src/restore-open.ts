@@ -26,32 +26,28 @@ const current = async ({ registry }: FlowDeps, { lane, ref }: Found): Promise<La
 };
 
 /**
- * Closes the lane's old pane when it holds the bare omo or only a shell. herdr keeps its ids over a restart and brings the
- * agents back one after another, so the old pane goes before the session is opened.
+ * Closes the lane's old pane when the bare omo in it holds the lane's session: two agents would write one conversation.
+ * Nothing else is closed. A pane id proves nothing by itself: herdr counts from the start again once its session file is
+ * lost, so the old id can be a person's shell by now, or a pane this very run made.
  */
 const clearOld = async (deps: FlowDeps, { lane, session, ref }: Found): Promise<void> => {
   const { run, config, registry } = deps;
   const rts = runtimesOf(deps);
-  const seen = await rts.for(ref).probe(ref);
-  if (seen.status === "gone") return;
+  if ((await rts.for(ref).probe(ref)).status === "gone") return;
   const table = await processes(run);
   const cwd = lane.cwd ?? config.defaultCwd;
   const hit = await resolveSession(ref, cwd, table, { run, rts, sessionsDir: config.sessionsDir });
+  if (hit.id !== session) return;
   const place = formatRef(ref);
-  const bare = hit.id === session && isBare(ref, table, hit.pid);
-  if (hit.id === session && !bare) throw new Error(`its session runs in ${place} by now`);
+  if (!isBare(ref, table, hit.pid)) throw new Error(`its session runs in ${place} by now`);
   const claimed = (await registry.scan()).lanes.some(
     (l) => l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === place,
   );
-  if (ref.id === config.leadPane || claimed) {
-    if (bare) throw new Error(`its session runs in ${place}, which is also the lead's or another lane's`);
-    return;
-  }
-  if (bare) {
-    await turnOver(rts.for(ref), ref, (ms) => deps.clock.sleep(ms));
-    const other = runningAs(await processes(run), lane, session, hit.pid);
-    if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${place}`);
-  } else if (!seen.shellInFront || seen.foreground === undefined) throw new Error(`something else runs in ${place}`);
+  if (ref.id === config.leadPane || claimed)
+    throw new Error(`its session runs in ${place}, which is also the lead's or another lane's`);
+  await turnOver(rts.for(ref), ref, (ms) => deps.clock.sleep(ms));
+  const other = runningAs(await processes(run), lane, session, hit.pid);
+  if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${place}`);
   await rts.for(ref).close(ref);
 };
 
@@ -101,7 +97,10 @@ export const openLane = async (
     await runtime.start(ref, argv.map(quoteForPane).join(" "));
     return { ref, silent };
   } catch (e) {
-    await runtime.close(ref, "container");
-    throw e;
+    const kept = await runtime.close(ref, "container").then(
+      () => "",
+      () => `; the pane made for it, ${formatRef(ref)}, could not be closed`,
+    );
+    throw new Error(`${e instanceof Error ? e.message : String(e)}${kept}`, { cause: e });
   }
 };

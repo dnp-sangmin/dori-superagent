@@ -67,8 +67,8 @@ type HerdrPane = {
   /** Named as an agent by herdr, with no process. */ remembered?: boolean;
   screen?: string;
 };
-/** herdr after its server restarted: the same pane ids, and in them what herdr itself put there. */
-export const herdr = (w: RestoreWorld, panes: HerdrPane[], slow = { start: false }) => {
+/** herdr after its server restarted: the same pane ids, and in them what herdr itself put there. `ids`: those of new panes. */
+export const herdr = (w: RestoreWorld, panes: HerdrPane[], how: { slow?: boolean; ids?: string[] } = {}) => {
   let next = 1;
   const pid = (id: string) => 1_000 + Number(id.split("p")[1]);
   const base = w.deps();
@@ -89,12 +89,12 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], slow = { start: false
     const shown = (p: HerdrPane) => ({
       pane_id: p.id,
       workspace_id: "w1",
-      ...((p.cmd && !slow.start) || p.remembered
+      ...((p.cmd && !how.slow) || p.remembered
         ? { agent: "pi", agent_status: p.status ?? "idle" }
         : { agent_status: "unknown" }),
     });
     if (noun === "tab" && verb === "create") {
-      const made: HerdrPane = { id: `w1:p5${next++}` };
+      const made: HerdrPane = { id: how.ids?.shift() ?? `w1:p5${next++}` };
       panes.push(made);
       return ok({ root_pane: { pane_id: made.id, workspace_id: "w1" }, tab: { tab_id: "w1:t9" } });
     }
@@ -106,7 +106,7 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], slow = { start: false
     if (verb === "run") pane.cmd = argv[4] ?? "";
     if (verb === "prompt") pane.status = "working";
     const front = pane.cmd
-      ? { name: slow.start ? "env" : "omo", argv: [slow.start ? "env" : "omo"], pid: pid(pane.id) + 500 }
+      ? { name: how.slow ? "env" : "omo", argv: [how.slow ? "env" : "omo"], pid: pid(pane.id) + 500 }
       : { name: "zsh", argv: ["-zsh"], pid: pid(pane.id) };
     if (verb === "process-info")
       return ok({

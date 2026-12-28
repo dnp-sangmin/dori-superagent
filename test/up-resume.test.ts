@@ -115,7 +115,7 @@ describe("dori up --resume", () => {
     ]);
   });
 
-  test("what herdr puts in the panes after its restart gives way to the roles, once no turn runs there", async () => {
+  test("the roles come back where herdr put a bare omo or a shell after its restart, once no turn runs there", async () => {
     const { w, d, id, reopened, setStatus } = await herdrRestarted();
     let waits = 0;
     setStatus("working");
@@ -130,7 +130,8 @@ describe("dori up --resume", () => {
       "hourly-loop kept",
     ]);
     expect(waits).toBeGreaterThanOrEqual(20);
-    expect(reopened.map((pane) => w.panes.has(pane))).toEqual([false, false]);
+    // Only the bare omo is closed; whose the shell is, nothing shows.
+    expect(reopened.map((pane) => w.panes.has(pane))).toEqual([false, true]);
     const [command = ""] = w.panes.get(String(done[0]?.ref?.id))?.ran ?? [];
     expect(idIn(command)).toBe(id);
     expect(command).toContain(" -- '[RESTARTED] ");

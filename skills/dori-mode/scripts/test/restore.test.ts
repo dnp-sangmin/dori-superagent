@@ -175,7 +175,19 @@ test("herdr that never answers ends the run with one line, and every call has an
   const r = await restoreLanes({ ...d, run });
   expect([r.exitCode, r.lines.length]).toEqual([1, 1]);
   expect(r.lines[0]).toStartWith("RESTORE herdr does not answer: ");
-  expect([...limits]).toEqual([60_000]);
+  expect([...limits]).toEqual([20_000]);
+});
+
+test("herdr that hangs is waited for about a minute, not for a call's time in each try", async () => {
+  await w.register(lane(1));
+  const d = herdr(w, []);
+  let now = 0;
+  const run: Runner = async (_argv, opts) => {
+    now += opts?.timeoutMs ?? 0;
+    return { code: 124, out: "", err: "timed out" };
+  };
+  await restoreLanes({ ...d, run, clock: { now: () => now, sleep: async (ms) => void (now += ms) } });
+  expect(now).toBeLessThanOrEqual(90_000);
 });
 
 test("a -- before the prompt goes with it, so the session is not read as text", async () => {
