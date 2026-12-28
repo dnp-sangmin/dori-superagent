@@ -1,5 +1,4 @@
 /** dori sync, boot, verify-pr and the host loops: watch, freshness, dead-panes, guard, heavy, can-launch. */
-import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { bootCheck, envSlackCheck } from "./boot.ts";
 import { type Command, die, every, slackAuth } from "./cli-context.ts";
@@ -80,7 +79,7 @@ const heavy: Command = async ({ rest, config }) => {
       return {
         load1: s.loadKnown ? s.load1 : Number.NaN,
         memFreePct: s.memKnown ? s.memFreePct : Number.NaN,
-        memTotalGb: totalmem() / 1024 ** 3,
+        memTotalGb: s.memTotalGb,
       };
     },
     alive: pidAlive,

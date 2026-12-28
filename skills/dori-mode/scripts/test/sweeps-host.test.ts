@@ -70,9 +70,21 @@ test("heavy admission's probe ends on the memory read: no disk, swap or session 
     calls.push(argv.join(" "));
     return host(argv, opts);
   });
-  expect(s).toEqual({ load1: 0.5, memFreePct: 40, loadKnown: true, memKnown: true });
+  expect(s).toMatchObject({ load1: 0.5, memFreePct: 40, loadKnown: true, memKnown: true });
   expect(calls.at(-1)).toBe("cat /proc/meminfo");
   expect(calls.some((c) => c.startsWith("df") || c.includes("swapusage"))).toBe(false);
+});
+
+test("inside a memory-limited cgroup, admission counts that limit and not the machine", async () => {
+  const dir = "/sys/fs/cgroup/user@1000.service/app:1.scope";
+  const base = linuxHost("MemTotal:       100000000 kB\nMemAvailable:    90000000 kB\n");
+  const s = await sampleLoadMemory(async (argv, opts) => {
+    if (argv[1] === "/proc/self/cgroup") return { code: 0, out: "0::/user@1000.service/app:1.scope", err: "" };
+    if (argv[0] !== "grep") return base(argv, opts);
+    const out = `${dir}/memory.max:8589934592\n${dir}/memory.current:6442450944\n${dir}/memory.stat:anon 6442450944`;
+    return { code: 2, out, err: "" };
+  });
+  expect(s).toMatchObject({ memFreePct: 25, memTotalGb: 8, memKnown: true });
 });
 
 test("an unreadable memory value is flagged unknown for admission while the guard keeps its 100% fallback", async () => {
