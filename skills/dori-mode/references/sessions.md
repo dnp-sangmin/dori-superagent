@@ -41,6 +41,16 @@ Done = command ["bun","test"] stdout~" 0 fail"; file qa/report.json json:.passed
 
 Work no script can check (a design review, a judgement call) stays in the lane's own plan. You judge it yourself before the claim.
 
+## Linux lane limits
+
+Add `"laneScope": { "memoryMaxGb": 8, "cpuWeight": 100 }` to the config to limit each new terminal lane to 8 GiB with no swap. Fractional GiB work. CPU weight is relative, from 1 to 10000. All lanes together get at most 85% of host memory.
+
+Each agent runs in a scope inside its own slice. Closing the terminal stops the slice, including other scopes in it. Keep shared services outside it. Workers that move to another slice are outside both the limit and cleanup.
+
+When the kernel ends a process at the limit, the rest of the lane lives on, usually the agent too. `dori watch` prints `LANE_OOM` and records `reason: "memory limit"` once. It does not stop or restart the lane.
+
+Without this setting nothing changes. On macOS, with a shared `omo-host`, or without systemd user scopes, launch warns and uses the original command. If systemd accepts scopes but rejects the limits, launch fails.
+
 ## The registry
 
 One JSON file per lane under `<stateDir>/lanes/`, written atomically (temp file + rename), so two writers never leave a half-written file. Each lane records:

@@ -32,6 +32,8 @@ export type Lane = {
   readonly done: string;
   readonly cwd?: string;
   readonly model?: string;
+  readonly slice?: { readonly unit: string; readonly events: string };
+  readonly reason?: "memory limit";
   readonly worktrees?: readonly string[];
   readonly status?: LaneStatus;
   readonly claim?: Claim;

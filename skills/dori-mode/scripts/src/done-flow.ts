@@ -7,6 +7,7 @@ import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from ".
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
+import { memoryKill, stopSlice } from "./lane-scope.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
 
@@ -139,11 +140,17 @@ export const closeLane = async (
     cleanup.push(r.code === 0 ? "thread marked done" : `thread hook failed: ${r.err.slice(0, 160)}`);
   }
   const ref = sessionOf(lane);
+  const slice = process.platform === "linux" ? lane.slice : undefined;
+  let reason = lane.reason;
   if (ref) {
-    const procs = await laneProcesses(runtimesOf(deps), deps.run, ref);
+    const procs = slice ? undefined : await laneProcesses(runtimesOf(deps), deps.run, ref);
     const closed = await closeSession(deps, ref);
     cleanup.push(closed);
-    if (!closed.endsWith("not closed")) cleanup.push(await stopLeftovers(deps.run, procs));
+    if (procs !== undefined && !closed.endsWith("not closed")) cleanup.push(await stopLeftovers(deps.run, procs));
+  }
+  if (slice) {
+    if (memoryKill(lane)) reason = "memory limit";
+    cleanup.push(await stopSlice(deps.run, slice.unit));
   }
   const root = lane.cwd ?? deps.config.defaultCwd;
   for (const wt of (await discoverWorktrees(lane, deps.run, [deps.config.defaultCwd])).filter(exists)) {
@@ -152,7 +159,7 @@ export const closeLane = async (
   }
   const at = iso(deps.clock);
   const receipt = { checks, note, cleanup };
-  await deps.registry.write(withStatus(lane, "closed", note, at, { closedAt: at, receipt }));
+  await deps.registry.write(withStatus(lane, "closed", note, at, { closedAt: at, receipt, ...(reason && { reason }) }));
   // A host session is resumed by any read that names it, so one read between its close and this write (a launch's
   // startup check) brings it back: close it once more now that every reader sees the lane closed.
   if (ref && AGENT_SESSION_KINDS.has(ref.runtime)) await closeSession(deps, ref);
@@ -202,10 +209,15 @@ const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<str
 
 export const watchTick = async (deps: FlowDeps): Promise<string[]> => {
   const out: string[] = [];
-  for (const listed of await deps.registry.list()) {
-    if (statusOf(listed) !== "done-claimed" || !listed.claim) continue;
+  for (const listed of await deps.registry.open()) {
     let lane = listed;
-    const claim = listed.claim;
+    if (listed.slice && memoryKill(listed)) {
+      lane = { ...listed, reason: "memory limit" };
+      await deps.registry.write(lane);
+      out.push(`LANE_OOM ${lane.key} the kernel ended a process at the lane's memory limit`);
+    }
+    if (statusOf(lane) !== "done-claimed" || !lane.claim) continue;
+    const claim = lane.claim;
     if (!claim.emitted) {
       out.push(`LANE_DONE_CLAIMED ${lane.key} ${lane.pane ?? "-"} ${claim.evidence}`);
       lane = { ...lane, claim: { ...claim, emitted: true } };
