@@ -154,6 +154,7 @@ export class AnswerRight {
       throw new AnswerRightError(`the right already went to ${now.to}; only that machine can give it on`);
     if (now.holder !== null && now.holder !== this.machine)
       throw new AnswerRightError("this machine does not hold the right");
+    threadPlaces(this.stateDir); // unreadable places are found while this machine still answers
     if (now.holder === this.machine) await this.stopAnswering(now, to, settled, waitMs);
     // Every post that was under way is over once this lock is free.
     return this.locked("write", LOCK_EX, () => ({

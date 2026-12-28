@@ -141,6 +141,7 @@ test("a file that is not a whole hand-over is refused in one line, and nothing c
     expect([code, said.split("\n").length]).toEqual([1, 1]);
     expect(said).toContain("hand-over");
   }
+  expect((await next("right", "take", file, "--alone")).said).toContain("either the hand-over file or --alone");
   expect(existsSync(join(state.dir, "next", "slack-threads.json"))).toBe(false);
 });
 

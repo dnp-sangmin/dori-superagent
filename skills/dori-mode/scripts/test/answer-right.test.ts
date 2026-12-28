@@ -217,3 +217,9 @@ test("a lead that cannot be looked at leaves everything as it was", async () => 
   await expect(old.give("next", blind, 0)).rejects.toThrow("cannot see the lead (herdr is not there); nothing changed");
   expect(await old.read(async () => {})).toBe("read");
 });
+
+test("places that cannot be read stop the hand-over while this machine still answers", async () => {
+  writeFileSync(join(root, "old", "slack-threads.json"), "[{");
+  await expect(old.give("next", settled, 0)).rejects.toThrow("cannot read");
+  expect([old.holds(), await old.read(async () => {})]).toEqual([true, "read"]);
+});

@@ -8,11 +8,12 @@ import type { LedgerThread } from "./messenger/thread-ledger.ts";
 export type Handover = { readonly to: string; readonly epoch: number; readonly threads: readonly LedgerThread[] };
 
 export const threadPlaces = (stateDir: string): LedgerThread[] => {
+  const path = join(stateDir, "slack-threads.json");
   try {
-    return JSON.parse(readFileSync(join(stateDir, "slack-threads.json"), "utf8")) as LedgerThread[];
+    return JSON.parse(readFileSync(path, "utf8")) as LedgerThread[];
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw e;
+    throw new AnswerRightError(`cannot read ${path}: ${e instanceof Error ? e.message : String(e)}`);
   }
 };
 

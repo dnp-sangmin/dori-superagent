@@ -134,7 +134,8 @@ export const pollSlackInbound = async (
   const gone: LedgerThread[] = [];
 
   const kept = await ledger.list();
-  const place = new Map(opts.viewOnce ? kept.map((t) => [`${t.channel}:${t.rootTs}`, t.seenTs]) : []);
+  const wasRead = opts.viewOnce ? kept.filter((t) => !t.unread) : [];
+  const place = new Map(wasRead.map((t) => [`${t.channel}:${t.rootTs}`, t.seenTs]));
   const limit = opts.threadsViewLimit ?? 20;
   const view = (await userTokenOnly(
     slack,
@@ -157,10 +158,8 @@ export const pollSlackInbound = async (
     }
   }
 
-  for (const own of kept) {
-    if (own.viewed) continue;
-    const shown = read.get(`${own.channel}:${own.rootTs}`)?.seenTs;
-    const t = shown !== undefined && tsAfter(shown, own.seenTs) ? { ...own, seenTs: shown } : own;
+  for (const t of kept) {
+    if (t.viewed) continue;
     let r: { messages?: readonly Msg[] };
     try {
       r = (await slack.call("conversations.replies", {

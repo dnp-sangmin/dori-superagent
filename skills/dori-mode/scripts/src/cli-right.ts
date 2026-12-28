@@ -67,6 +67,7 @@ export const right: Command = async (cli) => {
     writeFileSync(file, JSON.stringify(handover), { mode: 0o600 });
     console.log(`GIVEN epoch=${handover.epoch} ${file}\nNobody answers until ${to} runs: dori right take <that file>`);
   } else if (verb === "take" && values["alone"]) {
+    if (target) die("take either the hand-over file or --alone: with --alone the file would not be read");
     const given = await held.takeAlone();
     if (given) rmSync(handoverFile(config, given), { force: true });
     const other = given ? `${given}, where the file from here still works until then` : "the other one";

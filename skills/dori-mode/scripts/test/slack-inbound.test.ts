@@ -185,6 +185,18 @@ test("a reply that was answered here is not new on the next machine, though Slac
   expect(await seen(next)).toEqual(["12.5"]);
 });
 
+test("a reply that came just before our first post in a thread is printed, once", async () => {
+  const { w, slack, ledger } = setup("before");
+  const identity = { ...(await slackIdentity(slack, () => {})), viewOnce: true };
+  const post = await slack.post("C1", "on it", "10.1");
+  const also = { ts: "11.1", thread_ts: "10.1", user: "U_OWNER", text: "also do X" };
+  w.view = [{ root_msg: { channel: "C1", ts: "10.1", user: "U_OWNER" }, unread_replies: [also] }];
+  const seen = async () => (await pollSlackInbound(slack, ledger, identity)).map((m) => m.ts);
+  expect([await seen(), await seen()]).toEqual([["11.1"], []]);
+  w.replies["C1:10.1"]?.push({ ts: `${Number(post.ts) + 1}`, user: "U_OWNER", text: "and Y" });
+  expect(await seen()).toEqual([`${Number(post.ts) + 1}`]);
+});
+
 test("unread replies from the threads view and DMs with unreads are surfaced, each message once", async () => {
   const { w, slack, ledger } = setup("view");
   const identity = await slackIdentity(slack, (message) => {

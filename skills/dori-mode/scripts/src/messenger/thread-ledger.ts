@@ -11,6 +11,8 @@ export type LedgerThread = {
   readonly seenTs: string;
   /** Only its place is kept, for the threads view: Dori has not written there, so nobody asks Slack for its replies. */
   readonly viewed?: true;
+  /** Followed since our own post at `seenTs`, and not read yet: a reply from before that post may still be new. */
+  readonly unread?: true;
 };
 
 /** A write takes milliseconds. A file system that refuses flock, or a suspended holder, must not hang a sender. */
@@ -41,7 +43,7 @@ export class ThreadLedger {
     for (const t of disk) {
       const k = this.key(t.channel, t.rootTs);
       const mine = this.threads.get(k);
-      if (!mine || tsAfter(t.seenTs, mine.seenTs)) this.threads.set(k, t);
+      if (!mine || !tsAfter(mine.seenTs, t.seenTs)) this.threads.set(k, t);
       else if (mine.viewed && !t.viewed) this.threads.set(k, { ...t, seenTs: mine.seenTs });
     }
   }
@@ -80,17 +82,21 @@ export class ThreadLedger {
       // Our own post is no proof that the replies before it were read: a followed thread keeps its place.
       const kept = this.threads.get(k);
       if (kept && !kept.viewed) return;
-      this.threads.set(k, { channel, rootTs, seenTs: kept?.seenTs ?? postedTs });
+      // In a thread that our post opened there is nothing before it.
+      const fresh = postedTs === rootTs ? { seenTs: postedTs } : { seenTs: postedTs, unread: true as const };
+      this.threads.set(k, { channel, rootTs, ...(kept ? { seenTs: kept.seenTs } : fresh) });
       await this.save();
     });
   }
 
-  /** Keeps the place of a thread that was only seen in the threads view. */
+  /** The place of a thread whose unread replies the threads view has just shown, all of them. */
   async keepPlace(channel: string, rootTs: string, ts: string): Promise<void> {
     await this.exclusively(async () => {
       const k = this.key(channel, rootTs);
-      if (this.threads.has(k)) return;
-      this.threads.set(k, { channel, rootTs, seenTs: ts, viewed: true });
+      const kept = this.threads.get(k);
+      if (kept && !kept.unread) return;
+      const seenTs = kept && tsAfter(kept.seenTs, ts) ? kept.seenTs : ts;
+      this.threads.set(k, { channel, rootTs, seenTs, ...(kept ? {} : { viewed: true }) });
       await this.save();
     });
   }
@@ -98,7 +104,8 @@ export class ThreadLedger {
   async markSeen(channel: string, rootTs: string, ts: string): Promise<void> {
     const further = (): LedgerThread | undefined => {
       const prev = this.threads.get(this.key(channel, rootTs));
-      return prev && tsAfter(ts, prev.seenTs) ? { ...prev, seenTs: ts } : undefined;
+      if (!prev || !tsAfter(ts, prev.seenTs)) return undefined;
+      return { channel, rootTs, seenTs: ts, ...(prev.viewed ? { viewed: true } : {}) };
     };
     await this.load();
     if (!further()) return;
