@@ -144,3 +144,54 @@ test("a pane that cannot be closed again is named beside the reason the lane was
     "LEFT lane-1: its session is open as pid 77; the pane made for it, herdr:w1:p51, could not be closed",
   ]);
 });
+
+test("what the bare omo watched is stopped once that omo has ended, and nothing else is", async () => {
+  await w.register(lane(1));
+  w.hands.table = "1601 1501 tail -n 0 -F /tmp/build.log\n1602 1 tail -n 0 -F /tmp/other.log";
+  const d = herdr(w, [{ id: "w1:p1", cmd: bare(1) }]);
+  let ending = 2;
+  const run: Runner = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    const still = argv[0] === "ps" && argv[1] === "-U" && done(w, "close").length > 0 && ending-- > 0;
+    return still ? { ...answer, out: `${answer.out}\n1501 1 ${bare(1)}` } : answer;
+  };
+  await restoreLanes({ ...d, run });
+  const calls = w.world.calls.map((c) => c.join(" "));
+  expect(calls.filter((c) => c.startsWith("kill"))).toEqual(["kill -TERM 1601"]);
+  expect(ending).toBeLessThanOrEqual(0);
+  expect(calls.indexOf("kill -TERM 1601")).toBeLessThan(calls.findIndex((c) => c.startsWith("herdr pane run")));
+  expect((await d.registry.read("lane-1"))?.history?.at(-1)?.note).toContain("stopped: 1601");
+});
+
+test("a lane paused while its turn is waited for keeps the agent it has", async () => {
+  await w.register(lane(1));
+  const pane = { id: "w1:p1", cmd: bare(1), status: "idle" };
+  const d = herdr(w, [pane]);
+  const run: Runner = async (argv, opts) => {
+    if (argv[2] === "create") pane.status = "working";
+    return d.run(argv, opts);
+  };
+  const sleep = async () => {
+    if (pane.status !== "working") return;
+    pane.status = "idle";
+    await w.register(lane(1, { status: "paused" }));
+  };
+  const r = await restoreLanes({ ...d, run, clock: { ...d.clock, sleep } });
+  expect(r.lines[0]).toBe("LEFT lane-1: is paused by now");
+  expect(done(w, "close")).toEqual(["w1:p51"]); // only the pane that was made for it
+});
+
+test("a pane that shows a shell, or is not back yet, is waited for: herdr may still start the lane's agent there", async () => {
+  await w.register(lane(1), lane(2));
+  const panes: { id: string; cmd?: string }[] = [{ id: "w1:p1" }];
+  const d = herdr(w, panes);
+  let slept = 0;
+  const sleep = async () => {
+    if (++slept !== 3) return;
+    panes[0]!.cmd = `omo --model m1 --session ${sid(1)}`;
+    panes.push({ id: "w1:p2", cmd: `omo --model m1 --session ${sid(2)}` });
+  };
+  const r = await restoreLanes({ ...d, clock: { ...d.clock, sleep } });
+  expect(r).toEqual({ exitCode: 0, lines: ["LIVE lane-1 herdr:w1:p1", "LIVE lane-2 herdr:w1:p2"] });
+  expect(done(w, "run")).toEqual([]);
+});

@@ -75,6 +75,12 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], how: { slow?: boolean
   const run: Runner = async (argv) => {
     w.world.calls.push([...argv]);
     const ok = (result: unknown) => ({ code: 0, out: JSON.stringify({ result }), err: "" });
+    if (argv[0] === "kill") return ok({});
+    // The environment of a pane's root process.
+    if (argv[0] === "ps" && argv[1] === "eww") {
+      const root = panes.find((p) => String(pid(p.id)) === argv.at(-1));
+      return { code: 0, out: `-zsh HERDR_PANE_ID=${root?.id ?? ""}`, err: "" };
+    }
     if (argv[0] === "ps")
       return {
         code: 0,

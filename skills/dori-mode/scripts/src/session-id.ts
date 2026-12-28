@@ -86,8 +86,10 @@ export const resolveSession = async (
   const argv = agent.cmd.split(/\s+/);
   const flagAt = argv.indexOf("--session");
   const fromFlag = flagAt >= 0 ? (argv[flagAt + 1] ?? "") : "";
-  // herdr brings an agent back with the path of its session file, dori with the bare id.
-  const inPath = /--session .*?_([0-9a-f-]{36})\.jsonl(?:\s|$)/.exec(agent.cmd)?.[1];
+  // herdr brings an agent back with the path of its session file, which can hold spaces, dori with the bare id.
+  const inPath = /^[0-9a-f-]{36}$/.test(fromFlag)
+    ? undefined
+    : /--session .*?_([0-9a-f-]{36})\.jsonl(?:\s|$)/.exec(agent.cmd)?.[1];
   if (fromFlag) return { id: inPath ?? fromFlag, via: "argv", pid: agent.pid };
   for (const child of descendants(table, agent.pid).slice(0, 40)) {
     const env = await deps.run(["ps", "eww", "-o", "command=", "-p", String(child.pid)]);

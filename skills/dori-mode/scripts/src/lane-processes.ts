@@ -3,7 +3,7 @@ import type { ChosenRuntimes, Runner } from "./run.ts";
 import { ALL_PS_ARGV, descendants, type Proc, parseProcs } from "./session-id.ts";
 
 /** A string is why the table could not be read. */
-type Snapshot = readonly Proc[] | string;
+export type Snapshot = readonly Proc[] | string;
 
 const readTable = async (run: Runner): Promise<Snapshot> => {
   const r = await run(ALL_PS_ARGV);
