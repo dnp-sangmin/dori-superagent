@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Command, die } from "./cli-context.ts";
@@ -68,6 +68,18 @@ const thisHost = (): Host => {
     clock: realClock,
   };
 };
+
+/** The names of the table's services that are down, for `dori lead-wake`; empty where nothing runs as a service. */
+export async function servicesDown(): Promise<string> {
+  if (!existsSync(tablePath())) return "";
+  try {
+    const { lines } = await status(readTable(), thisHost());
+    return lines.flatMap((line) => /^DOWN (\S+)/.exec(line)?.[1] ?? []).join(" ");
+  } catch (e) {
+    if (e instanceof ServiceError) return `not checked: ${e.message}`;
+    throw e;
+  }
+}
 
 export const service: Command = async ({ key: action, opt, need }) => {
   const print = (lines: readonly string[]): void => lines.forEach((line) => console.log(line));

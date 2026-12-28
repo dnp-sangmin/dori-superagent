@@ -7,7 +7,8 @@
     "err": "~/.dori/state/wake/inbound.log",
     "env": {
       "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token"
+      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token",
+      "DORI_SLACK_COOKIE_FILE": "~/.dori/slack-cookie"
     }
   },
   {
@@ -18,7 +19,8 @@
     "err": "~/.dori/state/wake/presence.log",
     "env": {
       "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token"
+      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token",
+      "DORI_SLACK_COOKIE_FILE": "~/.dori/slack-cookie"
     }
   },
   {
@@ -28,7 +30,9 @@
     "out": "~/.dori/state/wake/watch.log",
     "err": "~/.dori/state/wake/watch.log",
     "env": {
-      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token",
+      "DORI_SLACK_COOKIE_FILE": "~/.dori/slack-cookie"
     }
   },
   {
@@ -58,7 +62,9 @@
     "out": "~/.dori/state/wake/freshness.log",
     "err": "~/.dori/state/wake/freshness.log",
     "env": {
-      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token",
+      "DORI_SLACK_COOKIE_FILE": "~/.dori/slack-cookie"
     }
   }
 ]

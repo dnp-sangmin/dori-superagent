@@ -13,9 +13,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-/** `reader`: the lead-wake that may move the offsets. `seen`: messages already given, the latest last. */
+/** `seen`: messages already given, the latest last. */
 type WakeState = {
-  readonly reader: string;
   readonly offsets: Readonly<Record<string, number>>;
   readonly seen: readonly string[];
 };
@@ -30,7 +29,7 @@ const messageOf = (line: string): string | undefined => {
   return channel && ts && `${channel}:${ts}`;
 };
 /** A person waits on these; they come before what else the same look found. */
-const waiting = (line: string): boolean => line.startsWith("INBOUND unread ");
+const waiting = (line: string): boolean => /^INBOUND (?:unread|dm|edit:dm) /.test(line);
 
 /** The whole lines after `from`, at most one chunk of them, and where the next look starts. */
 function linesAfter(path: string, from: number): { lines: string[]; next: number } {
@@ -54,24 +53,26 @@ function linesAfter(path: string, from: number): { lines: string[]; next: number
 export class LeadWake {
   private readonly me = randomUUID();
   private readonly file: string;
+  private readonly readerFile: string;
   private given: WakeState | undefined;
 
   constructor(private readonly dir: string) {
     mkdirSync(dir, { recursive: true });
     this.file = join(dir, "lead.json");
-    // The newest reader takes over: one that a dead lead left behind would read lines nobody gets.
-    this.save({ ...this.load(), reader: this.me });
+    this.readerFile = join(dir, "lead.reader");
+    // The newest reader takes over: two would each give a part of the lines.
+    this.write(this.readerFile, this.me);
   }
 
   private load(): WakeState {
     return existsSync(this.file)
       ? (JSON.parse(readFileSync(this.file, "utf8")) as WakeState)
-      : { reader: this.me, offsets: {}, seen: [] };
+      : { offsets: {}, seen: [] };
   }
 
-  private save(state: WakeState): void {
-    writeFileSync(`${this.file}.${this.me}.tmp`, JSON.stringify(state));
-    renameSync(`${this.file}.${this.me}.tmp`, this.file);
+  private write(file: string, text: string): void {
+    writeFileSync(`${file}.${this.me}.tmp`, text);
+    renameSync(`${file}.${this.me}.tmp`, file);
   }
 
   /**
@@ -79,10 +80,9 @@ export class LeadWake {
    * died in between gets those lines again, never not at all.
    */
   look(): string[] | undefined {
-    const saved = this.load();
-    if (saved.reader !== this.me) return undefined;
-    if (this.given) this.save(this.given);
-    const { offsets, seen } = this.given ?? saved;
+    if (readFileSync(this.readerFile, "utf8") !== this.me) return undefined;
+    if (this.given) this.write(this.file, JSON.stringify(this.given));
+    const { offsets, seen } = this.given ?? this.load();
     const next: Record<string, number> = { ...offsets };
     const known = new Set(seen);
     const found: string[] = [];
@@ -100,7 +100,7 @@ export class LeadWake {
       }
     }
     const moved = Object.keys(next).some((name) => next[name] !== offsets[name]);
-    this.given = moved ? { reader: this.me, offsets: next, seen: [...known].slice(-SEEN_MAX) } : undefined;
+    this.given = moved ? { offsets: next, seen: [...known].slice(-SEEN_MAX) } : undefined;
     return [...found.filter(waiting), ...found.filter((line) => !waiting(line))];
   }
 }

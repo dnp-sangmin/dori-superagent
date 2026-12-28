@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs";
 /** dori send, presence, inbound and transcribe: the messengers. */
-import { type Command, die, envSlackToken, every, slackAuth } from "./cli-context.ts";
+import { type Command, die, envSlackCookie, envSlackToken, every, slackAuth } from "./cli-context.ts";
 import { deliver } from "./cli-memory.ts";
 import { Discord, discordPresence } from "./messenger/discord.ts";
 import { fetchHttp, MessengerError, UnsafeMessageError } from "./messenger/http.ts";
@@ -74,8 +74,8 @@ const presence: Command = async ({ key }) => {
     const auth = {
       token: envSlackToken() ?? die(NO_SLACK_TOKEN),
       cookie:
-        process.env["DORI_SLACK_COOKIE"] ??
-        die("DORI_SLACK_COOKIE is not set (user-token presence needs the d cookie)"),
+        envSlackCookie() ??
+        die("neither DORI_SLACK_COOKIE nor DORI_SLACK_COOKIE_FILE is set (user-token presence needs the d cookie)"),
     };
     const p = slackPresence(
       new Slack(fetchHttp, realClock, auth),

@@ -48,7 +48,7 @@ Ask which mode, give the trade-off as a short list, and wait for the choice:
 
 For bot-token inbound, `users:read` is recommended for `bots.info` to resolve the app ID and enable full self-app exclusion. To grant it, add `users:read` under Bot Token Scopes on the Slack app's OAuth & Permissions page and reinstall the app. Without the scope, inbound prints one warning naming `users:read` and continues excluding its own user and bot IDs. Other identity lookup errors still stop startup.
 
-Record the choice. With a user token, set `DORI_SLACK_TOKEN` and `DORI_SLACK_COOKIE` (the `d` cookie from that member's browser session). With a bot token, set `DORI_SLACK_TOKEN` to the `xoxb-` token. If you run a second Dori home on the same machine, also write that home's token to `slack-token` next to its `config.json` (`chmod 600`): `dori launch` then hands its lanes the file's path, never the token (see `dori launch` in `scripts.md`).
+Record the choice. With a user token, set `DORI_SLACK_TOKEN` and `DORI_SLACK_COOKIE`, or the files `DORI_SLACK_TOKEN_FILE` and `DORI_SLACK_COOKIE_FILE` name (the `d` cookie from that member's browser session). With a bot token, set `DORI_SLACK_TOKEN` to the `xoxb-` token. If you run a second Dori home on the same machine, also write that home's token to `slack-token` next to its `config.json` (`chmod 600`): `dori launch` then hands its lanes the file's path, never the token (see `dori launch` in `scripts.md`).
 
 ## 3. Bot
 
@@ -75,9 +75,9 @@ Then edit `~/.dori/config.json`: at least `runtime` (`"herdr"` or `"hc"`), `lead
 
 On a machine that stays on, run the watchers as services. They then outlive your session: what arrives while you are down or restarting is written, and you get it when you are back.
 
-1. Put the token in a file of your own: `~/.dori/slack-token`, `chmod 600`.
-2. Add the rows of `references/watchers.example.json` that you need to `~/.dori/services.json`, with your `stateDir` in the paths, and run `dori service install` (see `scripts.md`).
-3. Arm one persistent monitor, `dori lead-wake`, with the filter `^(INBOUND |LANE_|DEAD_PANE|UNRECOGNISED_PANE|HOST_GUARD|NUDGED|POSTED|NO-REPORT|PENDING-REPORT|STALE-REPORT|STALLED|JOURNAL-ERROR|WORKING-WHILE-PAUSED|LEAD_WAKE_REPLACED)`.
+1. Put the token in `~/.dori/slack-token`, and for a user token its `d` cookie in `~/.dori/slack-cookie`, both `chmod 600`. With a bot token leave out the cookie lines and the `dori.presence` row.
+2. Add the rows of `references/watchers.example.json` that you need to `~/.dori/services.json`, with your `stateDir` in the paths, and run `dori service install` (see `scripts.md`). A service gets only the environment in its row: add every `DORI_*` variable you have set, and what your hooks need, which `watch` and `freshness` run.
+3. Arm one persistent monitor, `dori lead-wake`, with the filter `^(INBOUND |LANE_|DEAD_PANE|UNRECOGNISED_PANE|HOST_GUARD|NUDGED|POSTED|NO-REPORT|PENDING-REPORT|STALE-REPORT|STALLED|JOURNAL-ERROR|WORKING-WHILE-PAUSED|SERVICES_|LEAD_WAKE_REPLACED)`.
 
 Otherwise arm each as a persistent monitor in your own session. Never both: two of the same watcher act twice.
 

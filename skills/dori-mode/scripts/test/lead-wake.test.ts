@@ -80,3 +80,49 @@ describe("dori lead-wake", () => {
     expect([wake.look(), wake.look(), wake.look()].flat().join("")).toBe(`${"x".repeat(40_000)}after`);
   });
 });
+
+describe("the lead dies", () => {
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  test.each([
+    ["the command is its child", '"$BUN" "$CLI" lead-wake'],
+    ["the command stands before a pipe", '"$BUN" "$CLI" lead-wake | cat; :'],
+  ])("%s: it ends, and what came after stays for the next lead", async (_, command) => {
+    const state = withState();
+    try {
+      writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir }));
+      const lead = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `Bun.spawn(["sh", "-c", process.env.RUN], { stdout: "inherit" }); setInterval(() => {}, 1e6);`,
+        ],
+        {
+          env: {
+            PATH: process.env["PATH"],
+            HOME: state.dir,
+            DORI_CONFIG: join(state.dir, "config.json"),
+            BUN: process.execPath,
+            CLI: cli,
+            RUN: command,
+          },
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+      const out = lead.stdout.getReader();
+      expect(new TextDecoder().decode((await out.read()).value)).toStartWith("LEAD_WAKE_READY");
+      lead.kill("SIGKILL");
+      await lead.exited;
+      const late = 'INBOUND unread D1 - 9.1 U1 "late"';
+      appendFileSync(join(state.dir, "wake", "inbound.log"), `${late}\n`);
+      // The stream ends when the command and its pipe have ended.
+      let rest = "";
+      for (let part = await out.read(); !part.done; part = await out.read())
+        rest += new TextDecoder().decode(part.value);
+      expect(rest).toBe("");
+      expect(new LeadWake(join(state.dir, "wake")).look()).toEqual([late]);
+    } finally {
+      state.done();
+    }
+  });
+});

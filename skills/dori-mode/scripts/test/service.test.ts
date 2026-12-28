@@ -128,5 +128,13 @@ test("the shipped tables are accepted, each alone and both together", () => {
   const read = (name: string): object[] =>
     JSON.parse(readFileSync(join(import.meta.dir, `../../references/${name}.example.json`), "utf8"));
   const [services, watchers] = [read("services"), read("watchers")];
-  expect(parseServices([...services, ...watchers])).toHaveLength(services.length + watchers.length);
+  const all = parseServices([...services, ...watchers]);
+  expect(all).toHaveLength(services.length + watchers.length);
+  // These two read Slack as a user; presence does not start without the cookie.
+  for (const name of ["dori.inbound", "dori.presence"])
+    expect(Object.keys(all.find((s) => s.name === name)?.env ?? {}).sort()).toEqual([
+      "DORI_SLACK_COOKIE_FILE",
+      "DORI_SLACK_TOKEN_FILE",
+      "PATH",
+    ]);
 });
