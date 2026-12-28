@@ -7,6 +7,9 @@ export const tsAfter = (a: string, b: string): boolean => Number(a) > Number(b);
 
 export type LedgerThread = { readonly channel: string; readonly rootTs: string; readonly seenTs: string };
 
+/** A write takes milliseconds. A file system that refuses flock, or a suspended holder, must not hang a sender. */
+const LOCK_WAIT_MS = 5_000;
+
 export class ThreadLedger {
   private threads = new Map<string, LedgerThread>();
 
@@ -38,7 +41,7 @@ export class ThreadLedger {
 
   /**
    * One writer at a time from the read to the rename, or a thread another process records in between is lost. When the
-   * lock cannot be taken (no flock(2) here, or a lock file this user may not open) the change goes on without it: the
+   * lock cannot be taken (no flock(2) here, a lock file this user may not open, a holder that does not let go) the change goes on without it: the
    * message is already posted, and an error here would make the sender post it again.
    */
   private async exclusively(change: () => Promise<void>): Promise<void> {
@@ -51,7 +54,7 @@ export class ThreadLedger {
       await change();
     };
     try {
-      await underLock(dir, section);
+      await underLock(dir, section, undefined, LOCK_WAIT_MS);
     } catch (e) {
       if (locked) throw e;
       await section();
@@ -67,9 +70,9 @@ export class ThreadLedger {
   async record(channel: string, rootTs: string, postedTs: string): Promise<void> {
     await this.exclusively(async () => {
       const k = this.key(channel, rootTs);
-      const prev = this.threads.get(k);
-      const seenTs = prev && tsAfter(prev.seenTs, postedTs) ? prev.seenTs : postedTs;
-      this.threads.set(k, { channel, rootTs, seenTs });
+      // Our own post is no proof that the replies before it were read: a followed thread keeps its place.
+      if (this.threads.has(k)) return;
+      this.threads.set(k, { channel, rootTs, seenTs: postedTs });
       await this.save();
     });
   }

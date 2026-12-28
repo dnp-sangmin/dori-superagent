@@ -61,3 +61,11 @@ test("a lock file that cannot be opened does not lose the record of a message al
   await ledger.record("C1", "1000.000100", "1000.000100");
   expect(await ledger.list()).toHaveLength(1);
 });
+
+test("a post from another process leaves the replies before it unread", async () => {
+  const file = fileOf("post-before-read");
+  const watch = new ThreadLedger(file);
+  await watch.record("C1", "1000.000100", "1000.000100");
+  await new ThreadLedger(file).record("C1", "1000.000100", "1200.000100");
+  expect(await watch.list()).toEqual([{ channel: "C1", rootTs: "1000.000100", seenTs: "1000.000100" }]);
+});
