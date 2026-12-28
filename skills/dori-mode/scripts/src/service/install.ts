@@ -175,6 +175,8 @@ export async function install(all: readonly Service[], h: Host): Promise<string[
       changed.filter((f) => starts(before.get(f)) && !starts(files[f])),
     );
   await remove(h, gone);
+  // What failed last time may have left the table since; then nothing is left to finish.
+  if (fresh.length === 0) rmSync(pendingFile(h), { force: true });
   writeFiles(h.dir, Object.fromEntries(changed.map((f) => [f, files[f] ?? ""])));
   if (h.target === "launchd") {
     for (const f of names) {
