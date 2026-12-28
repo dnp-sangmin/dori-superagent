@@ -125,7 +125,7 @@ describe("install", () => {
 
   test("lingering off is said with the line that turns it on", async () => {
     const off: Host = { ...host, run: async (argv) => ({ code: 0, out: argv[0] === "loginctl" ? "no" : "", err: "" }) };
-    expect((await install(all, off)).at(-1)).toContain("loginctl enable-linger d");
+    expect((await install(all, off)).at(-1)).toContain("sudo loginctl enable-linger d");
   });
 
   test("a service that is down or not installed is DOWN and fails the status", async () => {

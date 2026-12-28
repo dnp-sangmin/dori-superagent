@@ -119,7 +119,7 @@ async function lingerWarning(h: Host): Promise<string[]> {
   return r.out === "yes"
     ? []
     : [
-        `WARN lingering is off: these stop when you log out and do not start at boot. Run: loginctl enable-linger ${h.user}`,
+        `WARN lingering is off: these stop when you log out and do not start at boot. Run: sudo loginctl enable-linger ${h.user}`,
       ];
 }
 
