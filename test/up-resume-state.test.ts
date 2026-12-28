@@ -5,7 +5,8 @@ import { main } from "../src/cli.ts";
 import { acquire, release } from "../src/loop-lock.ts";
 import { href } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
-import { hc, idIn, setup } from "./up-resume-setup.ts";
+import { hc, idIn, running, setup } from "./up-resume-setup.ts";
+import { printRoles, upResume } from "../src/up-resume.ts";
 
 describe("dori up --resume: whose session, whose pane", () => {
   test("a role that something else moved since does not get the old conversation back", async () => {
@@ -35,8 +36,9 @@ describe("dori up --resume: whose session, whose pane", () => {
   });
 
   test("a run cut off while a role moved is finished: the new terminal, and the messages of the old one", async () => {
-    const { d, resume } = setup("hc");
+    const { w, d, resume } = setup("hc");
     await resume("/w");
+    for (const t of w.hc.terminals.values()) t.foreground = running;
     const file = join(d.store.root, "up.json");
     const state = JSON.parse(readFileSync(file, "utf8"));
     state.sessions.lead.refs = ["hc:t0", "hc:t1"];
@@ -50,11 +52,11 @@ describe("dori up --resume: whose session, whose pane", () => {
   });
 
   test("nothing is typed where an agent may live: a shell beside it, an empty list, an agent suspended behind its shell", async () => {
-    const { w, resume } = setup("herdr");
+    const { w, d, resume } = setup("herdr");
     await resume("/w");
     const omo = { name: "omo", argv: ["omo"] };
     const shell = { name: "zsh", argv: ["zsh", "-i"] };
-    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = "bun";
+    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = [running];
     const lead = w.panes.get("w1:p2")!;
     for (const [status, foreground] of [
       ["shell", [omo, shell]],
@@ -64,25 +66,29 @@ describe("dori up --resume: whose session, whose pane", () => {
       ["idle", [{ name: "omo", argv: ["omo", "--session", "notes"] }]],
     ] as const) {
       Object.assign(lead, { status, foreground, ran: [] });
-      expect((await resume())[0]).toBe("KEPT lead w1:p2");
+      expect((await resume())[0]).toBe("UNSURE lead w1:p2:");
       expect(lead.ran).toEqual([]);
     }
     Object.assign(lead, { status: "shell", foreground: [shell] });
     w.jobs = "  1 Ss\n  100 T\n";
-    expect((await resume())[0]).toBe("KEPT lead w1:p2");
+    expect((await resume())[0]).toBe("UNSURE lead w1:p2:");
     w.jobs = "";
+    const exec = d.exec;
+    Object.assign(d, { exec: async () => Promise.reject(new Error("no ps here")) });
+    expect((await resume())[0]).toBe("UNSURE lead w1:p2:");
+    Object.assign(d, { exec });
     expect((await resume())[0]).toBe("RESUMED lead w1:p2");
   });
 
   test("hc goes on calling a suspended agent idle: its shell is not typed into, one with nothing behind it is", async () => {
     const { w, resume, sent } = setup("hc");
     await resume("/w");
-    for (const t of w.hc.terminals.values()) t.foreground = { name: "bun", argv: ["bun"], pid: 4242 };
+    for (const t of w.hc.terminals.values()) t.foreground = running;
     const lead = w.hc.terminals.get("t1")!;
     lead.foreground = { name: "zsh", argv: ["-zsh"], pid: 900 };
     w.hc.calls.length = 0;
     w.jobs = "900 T+\n";
-    expect((await resume())[0]).toBe("KEPT lead hc:t1");
+    expect((await resume())[0]).toBe("UNSURE lead hc:t1:");
     expect(sent()).toEqual([]);
     w.jobs = "900 S\n";
     expect((await resume())[0]).toBe("RESUMED lead hc:t1");
@@ -95,6 +101,37 @@ describe("dori up --resume: whose session, whose pane", () => {
     await resume("/b");
     const cwds = w.hc.calls.filter((c) => c.includes("--cwd")).map((c) => c[c.indexOf("--cwd") + 1]);
     expect(cwds).toEqual(["/a", "/a", "/b", "/b"]);
+  });
+
+  test("a runtime that is down keeps only its own roles down, and is said", async () => {
+    const { w, d, resume, reboot } = setup("hc");
+    await resume("/w");
+    d.store.setRole("lead", href("w9:p9"));
+    reboot();
+    const { exec } = w;
+    w.exec = async (cmd, argv, options) =>
+      cmd === "herdr" ? { code: 1, stdout: "", stderr: "no herdr server" } : exec(cmd, argv, options);
+    const { code, out } = await captureIo(async () =>
+      printRoles(d, await upResume(d, undefined, { sleep: async () => {} })) ? 0 : 1,
+    );
+    expect(code).toBe(1);
+    expect(out).toMatch(/^UNREACHABLE lead w9:p9: .*no herdr server/);
+    expect(out).toContain("RESUMED duty hc:t5");
+    expect(out).toContain("RESUMED hourly-loop hc:t7");
+    expect(d.store.roles().lead).toEqual({ runtime: "herdr", id: "w9:p9" });
+  });
+
+  test("a role that fails does not keep the others down, and the next run finishes it", async () => {
+    const { d, resume, reboot } = setup("hc");
+    await resume("/w");
+    d.store.enqueue(hc("t1"), { at: 1, from: "cli", text: "waited" });
+    reboot();
+    const free = d.store.lockInbox(hc("t1"), d.now());
+    const first = await resume();
+    expect(first.slice(0, 2)).toEqual(["FAILED lead hc:t5:", "RESUMED duty hc:t6"]);
+    free?.();
+    expect((await resume())[0]).toMatch(/ lead hc:t5/);
+    expect(d.store.queued(hc("t5")).map((m) => m.text)).toContain("waited");
   });
 
   test("roles on two runtimes: one does not get the other's group", async () => {

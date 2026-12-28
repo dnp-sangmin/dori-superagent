@@ -102,7 +102,8 @@ docker exec -it dori hc         # pick one and attach (ctrl+\ detaches)
 ## What survives a restart
 
 All volume state, because nothing lives in the container filesystem. Running panes
-do not survive a restart; run `dori up --resume`, which opens what is down:
+do not survive a restart; run `dori up --resume`, which opens what is down
+(it needs a `DORI_REF` that has the option):
 
 - `~/.dori` — harness state, lanes, inbox (`dori-state`)
 - `~/.omo` — omo config, auth, memory (`omo-state`)

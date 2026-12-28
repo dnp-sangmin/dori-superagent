@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { captureIo } from "./inbox-setup.ts";
-import { hc, idIn, setup } from "./up-resume-setup.ts";
+import { hc, idIn, running, setup } from "./up-resume-setup.ts";
 
 describe("dori up --resume", () => {
   test("after a reboot all four roles are back, the lead and duty in the conversation they had, in the same directory", async () => {
@@ -35,7 +35,7 @@ describe("dori up --resume", () => {
   test("run again it opens and types nothing; one role that is down comes back alone", async () => {
     const { w, resume, sent } = setup("hc");
     await resume("/w");
-    w.hc.terminals.forEach((t) => (t.foreground = { name: "bun", argv: ["bun"], pid: 7 }));
+    w.hc.terminals.forEach((t) => (t.foreground = running));
     w.hc.calls.length = 0;
     expect((await resume()).slice(0, 4)).toEqual([
       "KEPT lead hc:t1",
@@ -80,11 +80,17 @@ describe("dori up --resume", () => {
       "RESUMED duty-loop w1:p4",
       "RESUMED hourly-loop w1:p5",
     ]);
-    expect(ran()).toEqual(first);
+    // This herdr does not say which directory the shell is in.
+    expect(ran()).toEqual(first.map((commands) => commands.map((command) => `cd '/w' && ${command}`)));
     // A foreground herdr cannot report is doubt: nothing is typed into a pane that may be working.
     for (const p of w.panes.values()) p.ran = [];
     w.processInfoFails = true;
-    expect((await resume()).slice(0, 4).every((line) => line.startsWith("KEPT "))).toBe(true);
+    expect((await resume()).slice(0, 4)).toEqual([
+      "UNSURE lead w1:p2:",
+      "UNSURE duty w1:p3:",
+      "KEPT duty-loop w1:p4",
+      "KEPT hourly-loop w1:p5",
+    ]);
     expect(ran().flat()).toEqual([]);
     expect(d.store.roles().lead).toEqual({ runtime: "herdr", id: "w1:p2" });
   });
@@ -96,7 +102,7 @@ describe("dori up --resume", () => {
     const file = "/s/2026-12-28T04-52-11-133Z_01a2bafd-e4fd-7851-91c8-d659477d2eef.jsonl";
     const lead = w.panes.get("w1:p2")!;
     lead.foreground = [{ name: "omo", argv: ["/opt/omo", "--session", file] }];
-    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = "bun";
+    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = [running];
     lead.status = "working";
     expect((await resume())[0]).toBe("BUSY lead w1:p2:");
     lead.status = "idle";
@@ -120,7 +126,7 @@ describe("dori up --resume", () => {
     const { w, d, resume } = setup("herdr", undefined, async () => boot.shift()?.());
     await captureIo(() => main(["up", "--cwd", d.store.root], d));
     const lead = w.panes.get("w1:p2")!;
-    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = "bun";
+    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = [running];
     w.processInfoFails = true;
     boot.push(
       () => {
@@ -149,10 +155,10 @@ describe("dori up --resume", () => {
       exec: (async (cmd, argv) =>
         refused-- > 0 ? { code: 5, stdout: "", stderr: "no core" } : real(cmd, argv)) as typeof real,
     });
-    w.hc.terminals.forEach((t) => (t.foreground = { name: "bun", argv: ["bun"], pid: 7 }));
+    w.hc.terminals.forEach((t) => (t.foreground = running));
     expect((await resume())[0]).toBe("KEPT lead hc:t1");
     refused = Number.MAX_SAFE_INTEGER;
-    await expect(resume()).rejects.toThrow();
+    expect((await resume()).slice(0, 4).map((line) => line.split(" ")[0])).toEqual(Array(4).fill("UNREACHABLE"));
     expect(d.store.roles().lead).toEqual(hc("t1"));
     expect(existsSync(join(d.store.root, "up.lock"))).toBe(false);
   });

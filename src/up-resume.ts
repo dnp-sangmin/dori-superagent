@@ -16,24 +16,43 @@ import { refFromText, refText } from "./refs.ts";
 import { groupId } from "./runtime/group.ts";
 import { type CreateSpec, openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
-import { heldBy } from "./up-pane.ts";
+import { heldBy, leavesPrompt } from "./up-pane.ts";
 
 const RUNTIME_WAIT_S = 60;
 const RESTARTED =
   "[RESTARTED] Your terminal or this machine restarted, and your session was continued. Monitors and background " +
   "commands you had are gone: arm them again, then check the lanes.";
 
-/** Right after a boot the runtime may not answer yet. A list that fails is no word that every session is gone. */
-async function runtimeUp(rt: SessionRuntime, sleep: (ms: number) => Promise<void>): Promise<void> {
-  for (let i = 1; ; i++)
+const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+async function answersIn(ms: number, call: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1_000} s`)), ms);
+  });
+  try {
+    await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Right after a boot the runtime may not answer yet. Why it still does not after a minute, or undefined once it does.
+ * A list that fails is no word that every session is gone.
+ */
+async function unreachable(rt: SessionRuntime, sleep: (ms: number) => Promise<void>): Promise<string | undefined> {
+  const end = Date.now() + RUNTIME_WAIT_S * 1_000;
+  for (let i = 1; ; i++) {
     try {
-      await rt.list();
-      return;
+      await answersIn(10_000, rt.list());
+      return undefined;
     } catch (e) {
-      if (i >= RUNTIME_WAIT_S) throw e;
-      if (i === 1) console.error(`waiting for ${rt.kind}: ${e instanceof Error ? e.message : String(e)}`);
-      await sleep(1_000);
+      if (i === 1) console.error(`waiting for ${rt.kind}: ${reasonOf(e)}`);
+      if (i >= RUNTIME_WAIT_S || Date.now() >= end) return reasonOf(e);
     }
+    await sleep(1_000);
+  }
 }
 
 /** A stored role ref has no group; a role opened beside this one needs it. */
@@ -42,11 +61,15 @@ const grouped = (d: Deps, ref: SessionRef): SessionRef => ({
   group: ref.group ?? (ref.runtime === "herdr" ? ref.id.slice(0, ref.id.indexOf(":")) : groupId(d.store.root)),
 });
 
-/** `new-conversation`: the role is back, its session was not known. `busy`: herdr reopened it, and it works. */
+/**
+ * `new-conversation`: the role is back, its session was not known. `busy`: herdr reopened it, and it works. `unsure`:
+ * kept, but what its terminal holds was not recognised. `unreachable` and `failed` say why.
+ */
 export type RoleUp = {
   readonly role: Role;
-  readonly ref: SessionRef;
-  readonly did: "kept" | "opened" | "resumed" | "new-conversation" | "busy";
+  readonly ref: SessionRef | undefined;
+  readonly did: "kept" | "opened" | "resumed" | "new-conversation" | "busy" | "unsure" | "unreachable" | "failed";
+  readonly why?: string;
 };
 
 const running = (pid: number): boolean => {
@@ -71,8 +94,8 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
   const { sleep = Bun.sleep, alive = running } = opts;
   return await underUpLock(d, async () => {
     const main = d.runtimes.default;
-    const stored = Object.values(d.store.roles()).map((ref) => d.runtimes.for(ref));
-    for (const rt of new Set([main, ...stored])) await runtimeUp(rt, sleep);
+    const used = new Set([main, ...Object.values(d.store.roles()).map((ref) => d.runtimes.for(ref))]);
+    const silent = new Map(await Promise.all([...used].map(async (rt) => [rt, await unreachable(rt, sleep)] as const)));
     const saved = upState(d);
     const cwd = given ?? saved?.cwd ?? process.cwd();
     const sessions = { ...saved?.sessions };
@@ -95,8 +118,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       if (session) record(role, session, [to]);
     };
     const opened: Opened = {};
-    const done: RoleUp[] = [];
-    for (const role of ORDER) {
+    const open = async (role: Role): Promise<RoleUp> => {
       const isAgent = role === "lead" || role === "duty";
       let old = d.store.roles()[role];
       const mine = old && sessions[role]?.refs.includes(refText(old)) ? sessions[role] : undefined;
@@ -105,11 +127,13 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         await settleIn(role, mine, refFromText(mine.refs[0] ?? ""), old);
       }
       const own = old && d.runtimes.for(old);
+      const noAnswer = silent.get(own ?? main);
+      if (noAnswer !== undefined) return { role, ref: old, did: "unreachable", why: noAnswer };
       const { held, cwd: paneCwd } =
         old && own ? await heldBy(d, own, old, isAgent, sleep) : { held: { by: "nobody" } as const, cwd: undefined };
       const stray = held.by === "reopened" ? held : undefined;
       let ref = old;
-      let did: RoleUp["did"] = stray ? "busy" : "kept";
+      let did: RoleUp["did"] = stray ? "busy" : isAgent && held.by === "something" ? "unsure" : "kept";
       if (!ref || held.by === "nobody" || held.by === "shell" || stray?.idle) {
         // An omo host session is an agent, not a terminal a role's command can be started in.
         const rt = own && own.kind !== "omo-host" ? own : main;
@@ -121,19 +145,25 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         // Written before the agent opens under this id, so a run cut off here still knows it.
         if (session) record(role, session, [old]);
         const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
-        if (ref && held.by === "shell")
-          await rt.start(ref, paneCwd === undefined || paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
+        if (ref && held.by === "shell") await rt.start(ref, paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
         else {
           ref = old && stray ? await replace(rt, old, stray.pid, spec, command) : await openSession(rt, spec, command);
           if (session) record(role, session, [old, ref]);
           await settleIn(role, session, old, ref);
         }
+        await leavesPrompt(rt, ref, sleep);
         if (role === "lead" && did === "resumed")
           d.store.enqueue(ref, { at: d.now(), from: "dori-up", text: RESTARTED });
       }
       opened[role] = grouped(d, ref);
-      done.push({ role, ref, did });
-    }
+      return { role, ref, did };
+    };
+    const done: RoleUp[] = [];
+    // One role that fails does not keep the others down.
+    for (const role of ORDER)
+      done.push(
+        await open(role).catch((e) => ({ role, ref: d.store.roles()[role], did: "failed" as const, why: reasonOf(e) })),
+      );
     return done;
   });
 
@@ -162,11 +192,16 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
   }
 }
 
-/** One line for each role, then the same line `dori up` ends with. */
-export function printRoles(d: Deps, done: readonly RoleUp[]): void {
-  for (const { role, ref, did } of done)
-    console.log(
-      `${did.toUpperCase()} ${role} ${refText(ref)}${did === "busy" ? ": herdr reopened it without its instructions; run this again when it is idle" : ""}`,
-    );
-  console.log(upLine(d, d.runtimes.default.kind, Object.fromEntries(done.map((r) => [r.role, r.ref]))));
+const HINT: Partial<Record<RoleUp["did"], string>> = {
+  busy: "herdr reopened it without its instructions; run this again when it is idle",
+  unsure: "not recognised as the role; look at it, and close it if it is not",
+};
+
+/** One line for each role, then the same line `dori up` ends with. False when a role may still be down. */
+export function printRoles(d: Deps, done: readonly RoleUp[]): boolean {
+  for (const { role, ref, did, why = HINT[did] } of done)
+    console.log(`${did.toUpperCase()} ${role} ${ref ? refText(ref) : "-"}${why === undefined ? "" : `: ${why}`}`);
+  const at = Object.fromEntries(done.flatMap(({ role, ref }) => (ref ? [[role, ref]] : [])));
+  console.log(upLine(d, d.runtimes.default.kind, at));
+  return !done.some(({ did }) => did === "unreachable" || did === "failed");
 }

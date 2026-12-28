@@ -6,10 +6,10 @@ import type { ForegroundProcess, Probe, SessionRef, SessionRuntime } from "./run
 /**
  * What a role's old terminal holds. `reopened`: herdr's server reopens an agent by itself when it comes back, as
  * `omo --session <file>` and nothing more. Without the role's instructions and model it looks alive and is not the
- * role. `something`: the role, or anything that is not surely one of the others.
+ * role. `something`: not surely one of the others.
  */
 export type Held =
-  | { readonly by: "nobody" | "shell" | "something" }
+  | { readonly by: "nobody" | "role" | "shell" | "something" }
   | { readonly by: "reopened"; readonly session: string; readonly pid: number | undefined; readonly idle: boolean };
 
 const isRole = (probe: Probe): boolean =>
@@ -31,7 +31,7 @@ const atPrompt = (process: ForegroundProcess): boolean =>
 
 /** An agent stopped with Ctrl+Z leaves its shell in front and keeps its session. A table that cannot be read is doubt. */
 async function hasStoppedJob(d: Deps, shell: number | undefined): Promise<boolean> {
-  const { code, stdout } = await d.exec("ps", ["-A", "-o", "ppid=,stat="]);
+  const { code, stdout } = await d.exec("ps", ["-A", "-o", "ppid=,stat="]).catch(() => ({ code: 127, stdout: "" }));
   if (code !== 0 || shell === undefined) return true;
   return stdout.split("\n").some((line) => {
     const [parent, state] = line.trim().split(/\s+/);
@@ -72,7 +72,17 @@ export async function heldBy(
   }
   const cwd = probe.cwd;
   if (probe.status === "gone") return { held: { by: "nobody" }, cwd };
+  if (isAgent && isRole(probe)) return { held: { by: "role" }, cwd };
   const stray = isAgent && ref.runtime === "herdr" ? reopened(probe) : undefined;
   if (stray) return { held: stray, cwd };
   return { held: { by: (await bareShell(d, ref, probe)) ? "shell" : "something" }, cwd };
+}
+
+/** Waits, for 5 s at most, until a typed command has left the prompt: a second run would find it bare and type again. */
+export async function leavesPrompt(
+  rt: SessionRuntime,
+  ref: SessionRef,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (let i = 0; i < 20 && (await rt.probe(ref)).foreground?.every(atPrompt) !== false; i++) await sleep(250);
 }

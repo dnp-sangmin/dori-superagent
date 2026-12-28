@@ -64,8 +64,8 @@ export async function main(argv: readonly string[], d: Deps = defaultDeps()): Pr
       const cwd = resolve(given ?? process.cwd());
       // Checked before the first session opens: all four sessions would start in it.
       if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Refusal(`no directory ${cwd}`);
-      if (a.flags.has("resume")) printRoles(d, await upResume(d, given === undefined ? undefined : cwd));
-      else await underUpLock(d, () => up(d, cwd));
+      if (a.flags.has("resume")) return printRoles(d, await upResume(d, given === undefined ? undefined : cwd)) ? 0 : 1;
+      await underUpLock(d, () => up(d, cwd));
       return 0;
     }
     case "role": {
