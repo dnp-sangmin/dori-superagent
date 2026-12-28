@@ -89,7 +89,9 @@ export const resolveSession = async (
     const hit = ENV_ID.exec(env.out);
     if (hit?.[1]) return { id: hit[1], via: "child-env", pid: agent.pid };
   }
-  const started = Date.parse((await deps.run(["ps", "-o", "lstart=", "-p", String(agent.pid)])).out);
+  // ps writes the date in the caller's language, and Date.parse reads only the English one.
+  const lstart = await deps.run(["env", "LC_ALL=C", "ps", "-o", "lstart=", "-p", String(agent.pid)]);
+  const started = Date.parse(lstart.out);
   if (Number.isNaN(started)) return { id: "", via: "none", pid: agent.pid };
   const list =
     deps.listDir ??
