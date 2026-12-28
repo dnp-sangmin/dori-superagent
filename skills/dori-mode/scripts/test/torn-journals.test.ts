@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { Reports } from "../src/reports.ts";
 import { withState } from "./fakes.ts";
@@ -85,4 +85,28 @@ test("a checkpoint lock that could not be written is not left behind", () => {
   }
   expect(existsSync(`${journal.path("lane-a")}.lock`)).toBe(false);
   expect(journal.write("lane-a", input, T0).unchanged).toBe(false);
+});
+
+test("a short write that then goes through leaves the record readable exactly once", () => {
+  const input = { result: "ok", evidence: [], remoteEffects: [] };
+  const whole = Buffer.byteLength(
+    JSON.stringify({ key: "lane-a", at: new Date(T0).toISOString(), step: "s", ...input }),
+  );
+  const real = fs.writeSync;
+  // Half the record, then all of it but its newline.
+  for (const [n, part] of [30, whole].entries()) {
+    const journal = new Checkpoints(join(state.dir, String(n)));
+    let first = true;
+    const disk = spyOn(fs, "writeSync").mockImplementation(((fd: number, bytes: Uint8Array) => {
+      const take = first ? part : bytes.length;
+      first = false;
+      return real(fd, bytes, 0, take);
+    }) as typeof fs.writeSync);
+    try {
+      journal.write("lane-a", { ...input, step: "s" }, T0);
+    } finally {
+      disk.mockRestore();
+    }
+    expect(journal.read("lane-a").map((c) => c.step)).toEqual(["s"]);
+  }
 });

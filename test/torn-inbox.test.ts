@@ -22,6 +22,12 @@ for (const [what, tail] of [
     expect(s.d.store.queued(pane)).toEqual([]);
   });
 
+test("a whole message an older version wrote behind a power cut's zeros is an error, never dropped", () => {
+  const s = setup();
+  appendFileSync(s.d.store.inboxPath(pane), '\0\0{"at":3,"from":"cli","text":"kept"}\n');
+  expect(() => s.d.store.queued(pane)).toThrow(`${s.d.store.inboxPath(pane)}:1: `);
+});
+
 test("a line that never was a record is still an error", () => {
   const s = setup();
   appendFileSync(s.d.store.inboxPath(pane), "not a record\n");

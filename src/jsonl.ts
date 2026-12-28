@@ -30,8 +30,7 @@ const noted = new Set<string>();
  * has its end was acknowledged.
  */
 export function skipTorn(path: string, index: number, line: string): boolean {
-  const cut = (line.startsWith('{"') || line === "{") && !line.endsWith("}");
-  if (!cut && !line.startsWith("\0")) return false;
+  if ((!line.startsWith('{"') && line !== "{" && !line.startsWith("\0")) || line.endsWith("}")) return false;
   const seen = `${path}\n${line}`;
   if (!noted.has(seen)) console.error(`skipped a record cut off mid-write: ${path}:${index + 1}`);
   noted.add(seen);
