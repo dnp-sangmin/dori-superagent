@@ -62,7 +62,7 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
     }
   }
   let plan = await planRestore(deps, options);
-  for (let i = 0; plan.unsettled && i < SETTLE_TRIES; i++) {
+  for (let i = 0; !options.dryRun && plan.unsettled && i < SETTLE_TRIES; i++) {
     await clock.sleep(POLL_MS);
     plan = await planRestore(deps, options);
   }

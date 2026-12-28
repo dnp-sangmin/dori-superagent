@@ -7,6 +7,7 @@ import { refFromText, refText } from "./refs.ts";
 import { interactiveShellInFront } from "./runtime/foreground.ts";
 import { groupId } from "./runtime/group.ts";
 import { reopenedSession, turnOver } from "./runtime/herdr/reopened.ts";
+import { sessionProcesses, stopLeftovers } from "./runtime/processes.ts";
 import { openSession, type Probe, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
 import { WENT_DOWN } from "./went-down.ts";
@@ -186,12 +187,19 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       // Two agents would write one conversation. Nothing else is closed: a pane id alone does not say whose shell it is.
       if (old && own && reopened) {
         await turnOver(own, old, sleep);
+        const run = async (argv: readonly string[]) => {
+          const { code, stdout, stderr } = await d.exec(argv[0] ?? "", argv.slice(1));
+          return { code, out: stdout, err: stderr };
+        };
+        const ran = await sessionProcesses(own, run, old);
         await own.close(old, "session");
         // A closed omo takes a moment to end.
         for (let i = 0; known && (await holders(d, known.id)) > 0; i++) {
           if (i >= 30) throw new Error(`the agent that ran its session ${known.id} does not end`);
           await sleep(1_000);
         }
+        // What it watched outlives it, and the role starts its monitors again.
+        await stopLeftovers(run, ran);
       }
       // An omo host session is an agent, not a terminal a role's command can be started in.
       const rt = own && own.kind !== "omo-host" ? own : main;

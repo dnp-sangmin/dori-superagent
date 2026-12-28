@@ -65,6 +65,7 @@ type HerdrPane = {
   cmd?: string;
   status?: string;
   /** Named as an agent by herdr, with no process. */ remembered?: boolean;
+  /** A program that is no agent runs in front. */ program?: string;
   screen?: string;
 };
 /** herdr after its server restarted: the same pane ids, and in them what herdr itself put there. `ids`: those of new panes. */
@@ -75,11 +76,20 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], how: { slow?: boolean
   const run: Runner = async (argv) => {
     w.world.calls.push([...argv]);
     const ok = (result: unknown) => ({ code: 0, out: JSON.stringify({ result }), err: "" });
+    if (argv[0] === "kill") return ok({});
+    // The environment of a pane's root process.
+    if (argv[0] === "ps" && argv[1] === "eww") {
+      const root = panes.find((p) => String(pid(p.id)) === argv.at(-1));
+      return { code: 0, out: `-zsh HERDR_PANE_ID=${root?.id ?? ""}`, err: "" };
+    }
     if (argv[0] === "ps")
       return {
         code: 0,
         out: panes
-          .map((p) => `${pid(p.id)} 1 -zsh\n${p.cmd ? `${pid(p.id) + 500} ${pid(p.id)} ${p.cmd}` : ""}`)
+          .map((p) => {
+            const line = p.cmd ?? p.program;
+            return `${pid(p.id)} 1 -zsh\n${line ? `${pid(p.id) + 500} ${pid(p.id)} ${line}` : ""}`;
+          })
           .concat("1 0 /sbin/init", w.hands.table)
           .join("\n"),
         err: "",
@@ -107,7 +117,9 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], how: { slow?: boolean
     if (verb === "prompt") pane.status = "working";
     const front = pane.cmd
       ? { name: how.slow ? "env" : "omo", argv: [how.slow ? "env" : "omo"], pid: pid(pane.id) + 500 }
-      : { name: "zsh", argv: ["-zsh"], pid: pid(pane.id) };
+      : pane.program
+        ? { name: pane.program, argv: [pane.program], pid: pid(pane.id) + 500 }
+        : { name: "zsh", argv: ["-zsh"], pid: pid(pane.id) };
     if (verb === "process-info")
       return ok({
         process_info: {

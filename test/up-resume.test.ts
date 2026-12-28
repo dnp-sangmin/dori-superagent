@@ -137,6 +137,23 @@ describe("dori up --resume", () => {
     expect(command).toContain(" -- '[RESTARTED] ");
   });
 
+  test("what the replaced omo watched is stopped after it has ended, and nothing else is", async () => {
+    const { w, d, setStatus } = await herdrRestarted();
+    setStatus("idle");
+    const kills: string[] = [];
+    const exec: typeof d.exec = async (cmd, argv, options) => {
+      const said = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+      if (cmd === "kill") kills.push(`${argv.join(" ")} pane=${w.panes.has("w1:p2")}`);
+      if (cmd === "kill") return said("");
+      if (cmd === "ps" && argv[0] === "eww") return said("-zsh HERDR_PANE_ID=w1:p2");
+      if (cmd !== "ps" || argv[1] !== "-o") return await d.exec(cmd, argv, options);
+      const watch = "1601 101 tail -n 0 -F /tmp/build.log\n1602 1 tail -n 0 -F /tmp/other.log";
+      return said(w.panes.has("w1:p2") ? `100 1 -zsh\n101 100 omo\n${watch}` : watch);
+    };
+    await upResume({ ...d, exec }, undefined, { sleep: async () => {}, isDirectory: () => true });
+    expect(kills).toEqual(["-TERM 1601 pane=false"]);
+  });
+
   test("a pane with another session, or whose session runs elsewhere too, is left as it is", async () => {
     const other = await herdrRestarted("0000000a-0000-4000-8000-000000000000");
     const { code, out } = await captureIo(async () =>

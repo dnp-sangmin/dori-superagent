@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 
 import { type DoriConfig, fill } from "./config.ts";
+import { sessionProcesses, stopLeftovers } from "../../../../src/runtime/processes.ts";
 import { AGENT_SESSION_KINDS, type SessionRef } from "../../../../src/runtime/types.ts";
 import { type Lane, type Registry, sessionOf, statusOf, withStatus } from "./registry.ts";
 import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
-import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
 
@@ -140,7 +140,7 @@ export const closeLane = async (
   }
   const ref = sessionOf(lane);
   if (ref) {
-    const procs = await laneProcesses(runtimesOf(deps), deps.run, ref);
+    const procs = await sessionProcesses(runtimesOf(deps).for(ref), deps.run, ref);
     const closed = await closeSession(deps, ref);
     cleanup.push(closed);
     if (!closed.endsWith("not closed")) cleanup.push(await stopLeftovers(deps.run, procs));

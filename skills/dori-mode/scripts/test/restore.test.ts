@@ -220,3 +220,25 @@ test("dori restore --dry-run reads a home, changes nothing and says so by its ex
   const r = await realRun([...env, process.execPath, cli, "restore", "--dry-run"], { timeoutMs: 20_000 });
   expect(r).toMatchObject({ code: 0, out: `WOULD_OPEN lane-1 session=${sid(1)}\nRESTORE_OK` });
 });
+
+test("a lane closed while its agent starts leaves no pane, and one that waits at a prompt says so when it is up", async () => {
+  await w.register(lane(1), lane(2));
+  const d = herdr(w, [{ id: "w1:p2", cmd: `omo --model m1 --session ${sid(2)}`, status: "blocked" }]);
+  const run: Runner = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    if (argv[2] === "run") await w.register(lane(1, { status: "closed" }));
+    return answer;
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.lines).toEqual(["LIVE lane-2 herdr:w1:p2 blocked", "LEFT lane-1: was closed meanwhile"]);
+  expect(done(w, "close")).toEqual(["w1:p51"]);
+});
+
+test("a process table that ends too early opens nothing", async () => {
+  await w.register(lane(1));
+  const d = herdr(w, []);
+  const run: Runner = async (argv, opts) =>
+    argv[0] === "ps" ? { code: 124, out: "1 0 /sbin/init", err: "" } : d.run(argv, opts);
+  await expect(restoreLanes({ ...d, run })).rejects.toThrow("the processes cannot be read: ps exited 124");
+  expect(starts(w)).toEqual([]);
+});

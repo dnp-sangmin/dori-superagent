@@ -1,11 +1,33 @@
-import type { SessionRef, TerminalKind } from "../../../../src/runtime/types.ts";
-import type { ChosenRuntimes, Runner } from "./run.ts";
-import { ALL_PS_ARGV, descendants, type Proc, parseProcs } from "./session-id.ts";
+import type { SessionRef, SessionRuntime, TerminalKind } from "./types.ts";
+
+export type Proc = { readonly pid: number; readonly ppid: number; readonly cmd: string };
+type Run = (argv: readonly string[]) => Promise<{ readonly code: number; readonly out: string; readonly err: string }>;
+
+/** Every process, for what a closed pane leaves behind: that can run as another user. */
+export const ALL_PS_ARGV = ["ps", "-A", "-o", "pid=,ppid=,command="] as const;
+
+export const parseProcs = (out: string): Proc[] =>
+  out.split("\n").flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), cmd: m[3] ?? "" }] : [];
+  });
+
+export const descendants = (table: readonly Proc[], root: number): Proc[] => {
+  const byParent = new Map<number, Proc[]>();
+  for (const p of table) byParent.set(p.ppid, [...(byParent.get(p.ppid) ?? []), p]);
+  const out: Proc[] = [];
+  const queue = [...(byParent.get(root) ?? [])];
+  for (let p = queue.shift(); p; p = queue.shift()) {
+    out.push(p);
+    queue.push(...(byParent.get(p.pid) ?? []));
+  }
+  return out;
+};
 
 /** A string is why the table could not be read. */
-type Snapshot = readonly Proc[] | string;
+export type Snapshot = readonly Proc[] | string;
 
-const readTable = async (run: Runner): Promise<Snapshot> => {
+const readTable = async (run: Run): Promise<Snapshot> => {
   const r = await run(ALL_PS_ARGV);
   return r.code === 0 ? parseProcs(r.out) : r.err || `ps exited ${r.code}`;
 };
@@ -18,7 +40,7 @@ const SESSION_VAR: Readonly<Record<TerminalKind, string>> = { herdr: "HERDR_PANE
  * counts as the session's only when the process with that pid here carries the session's own id; undefined when it
  * does, else why not. Only the lane's own runtime variable counts: a process can inherit the other runtime's id.
  */
-const notOwnedHere = async (run: Runner, ref: SessionRef, root: number): Promise<string | undefined> => {
+const notOwnedHere = async (run: Run, ref: SessionRef, root: number): Promise<string | undefined> => {
   const env = await run(["ps", "eww", "-o", "command=", "-p", String(root)]);
   if (env.code !== 0 || !env.out.trim()) return `session root ${root} could not be read on this host`;
   // An omo-host session runs inside the shared engine host: no process there belongs to this lane alone.
@@ -35,14 +57,11 @@ const notOwnedHere = async (run: Runner, ref: SessionRef, root: number): Promise
  * in the background (a `tail -F | grep` pipeline, a background shell) are in this tree until the pane closes; after
  * that they are re-parented to init and nothing else ties them to the lane.
  */
-export const laneProcesses = async (rts: ChosenRuntimes, run: Runner, ref: SessionRef): Promise<Snapshot> => {
-  const root = await rts
-    .for(ref)
-    .probe(ref)
-    .then(
-      (p) => p.rootPid,
-      () => undefined,
-    );
+export const sessionProcesses = async (rt: SessionRuntime, run: Run, ref: SessionRef): Promise<Snapshot> => {
+  const root = await rt.probe(ref).then(
+    (p) => p.rootPid,
+    () => undefined,
+  );
   if (root === undefined) return "the session reported no root process";
   const doubt = await notOwnedHere(run, ref, root);
   if (doubt) return doubt;
@@ -55,7 +74,7 @@ export const laneProcesses = async (rts: ChosenRuntimes, run: Runner, ref: Sessi
  * After the pane is closed: SIGTERM to each recorded process that is still running with the same command line, by
  * exact pid. A pid that now runs another command was reused and is left alone. Never throws; the result is one receipt line.
  */
-export const stopLeftovers = async (run: Runner, before: Snapshot): Promise<string> => {
+export const stopLeftovers = async (run: Run, before: Snapshot): Promise<string> => {
   if (typeof before === "string") return `lane processes not checked: ${before}`;
   const after = before.length ? await readTable(run) : [];
   if (typeof after === "string") return `lane processes not checked: ${after}`;

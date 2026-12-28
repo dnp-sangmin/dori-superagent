@@ -1,17 +1,19 @@
 /** What dori restore has to do, read from the registry, the terminals and the process table. It changes nothing. */
 import { CLOSABLE, reopenedSession } from "../../../../src/runtime/herdr/reopened.ts";
+import { descendants, parseProcs, type Proc } from "../../../../src/runtime/processes.ts";
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
 import { type ChosenRuntimes, type Runner, runtimesOf } from "./run.ts";
-import { AGENT, descendants, type Proc, procTable, resolveSession } from "./session-id.ts";
+import { AGENT, PS_ARGV, resolveSession } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
 
-/** This user's processes. An empty answer is a failed one: it would read as "nothing runs", and every session as free. */
+/** This user's processes, all or none: with a part of them a session that an agent holds would read as free. */
 export const processes = async (run: Runner): Promise<Proc[]> => {
-  const table = await procTable(run);
-  if (table.length === 0) throw new Error("ps lists no process");
+  const { code, out, err } = await run(PS_ARGV);
+  const table = parseProcs(out);
+  if (code !== 0 || table.length === 0) throw new Error(`the processes cannot be read: ${err || `ps exited ${code}`}`);
   return table;
 };
 
@@ -45,7 +47,10 @@ export type RestoreOptions = { readonly dryRun?: boolean; readonly paused?: bool
 
 /** What is in a lane's terminal: `bare` is the omo herdr reopened there, `passing` a doubt that may be over in a moment. */
 type Seen =
-  "live" | "none" | { readonly bare: number | undefined } | { readonly doubt: string; readonly passing?: boolean };
+  | "none"
+  | { readonly live: string | undefined }
+  | { readonly bare: number | undefined }
+  | { readonly doubt: string; readonly passing?: boolean };
 
 /** Before a session was read out of its file's path, sync wrote the path down. */
 const recordedId = ({ session }: Lane): string | undefined =>
@@ -99,7 +104,9 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
     const cmd = table.find((p) => p.pid === hit.pid)?.cmd ?? "";
     const own = hit.id !== "" && (hit.id === session || hit.id === recordedId(lane));
     if (shown)
-      return own || names(cmd, lane, session) ? "live" : { doubt: "an agent that is not this lane's runs there" };
+      return own || names(cmd, lane, session)
+        ? { live: status }
+        : { doubt: "an agent that is not this lane's runs there" };
     return own ? { doubt: `runs as pid ${hit.pid}, but its terminal shows no agent`, passing: true } : "none";
   };
 
@@ -121,7 +128,11 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
       return waits ? skipPaused() : left(`it lives in ${ref.runtime}; restore opens herdr lanes only, so far`);
     const session = sessionFor(lane);
     const found = await lookIn(ref, lane, session);
-    if (found === "live") return void lines.push(`LIVE ${lane.key} ${formatRef(ref)}`);
+    // One that waits at a prompt is up, but does not go on by itself.
+    if (typeof found === "object" && "live" in found)
+      return void lines.push(
+        `LIVE ${lane.key} ${formatRef(ref)}${found.live === "blocked" || found.live === "error" ? ` ${found.live}` : ""}`,
+      );
     if (typeof found === "object" && "doubt" in found) {
       unsettled ||= found.passing === true;
       return left(`${formatRef(ref)}: ${found.doubt}`);
@@ -140,6 +151,8 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
     }
     if (sessionElsewhere(config.sessionsDir, cwdOf(lane), session))
       return left(`its session belongs to another folder than ${cwdOf(lane)}; correct its cwd in the registry`);
+    // herdr answers before it has its panes back, and shows a shell in one before the agent it starts there.
+    if (!bare) unsettled = true;
     if (options.dryRun)
       lines.push(`WOULD_OPEN ${lane.key} session=${session}${bare ? " in place of the omo herdr reopened" : ""}`);
     else toOpen.push({ lane, ref, session });
