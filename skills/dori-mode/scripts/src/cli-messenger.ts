@@ -182,11 +182,7 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
     };
     const found = await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint, viewOnce });
     const items = viewOnce ? found.filter((i) => !i.ts || !handed.has(postId(i))) : found;
-    writeInbound(
-      items,
-      (line) => console.log(line),
-      restTo ? (text) => appendFileSync(restTo, text) : undefined,
-    );
+    writeInbound(items, (line) => console.log(line), restTo ? (text) => appendFileSync(restTo, text) : undefined);
     if (viewOnce && items.length) {
       for (const i of items) if (i.ts) shown.add(postId(i));
       saveShown(config.stateDir, shown);

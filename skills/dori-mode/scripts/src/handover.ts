@@ -84,10 +84,14 @@ const readJson = (path: string): unknown => {
   }
 };
 /** An edit is a post of its own: the same ts, printed again. */
-export const postId = (i: { readonly channel: string; readonly ts: string; readonly edited?: string | undefined }): string =>
-  `${i.channel}:${i.ts}${i.edited ? `:${i.edited}` : ""}`;
+export const postId = (i: {
+  readonly channel: string;
+  readonly ts: string;
+  readonly edited?: string | undefined;
+}): string => `${i.channel}:${i.ts}${i.edited ? `:${i.edited}` : ""}`;
 
-const posts = (stateDir: string, file: string): readonly string[] => (readJson(join(stateDir, file)) as string[] | undefined) ?? [];
+const posts = (stateDir: string, file: string): readonly string[] =>
+  (readJson(join(stateDir, file)) as string[] | undefined) ?? [];
 /** What this machine printed in the last day, and what the ones before it had: it goes along with the right. */
 export const shownPosts = (stateDir: string): readonly string[] => posts(stateDir, SHOWN);
 /** What another machine had printed when it gave the right here. A restart prints its own posts again, never these. */
