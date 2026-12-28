@@ -6,7 +6,7 @@ import { type Lane, type Registry, sessionOf, statusOf, withStatus } from "./reg
 import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
-import { otherHolder } from "./hc-labels.ts";
+import { hcLabels, otherHolder } from "./hc-labels.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
@@ -113,6 +113,19 @@ export const unpushedWork = async (deps: FlowDeps, lane: Lane): Promise<string[]
   return reasons;
 };
 
+/** Why a lane's terminal is not closed with it: after a restart hc may have given its old id to another lane, the lead or a role. */
+const takenBy = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<string | undefined> => {
+  try {
+    const holder = await otherHolder(deps, ref, lane);
+    if (holder) return `is ${holder} now`;
+    if (ref.id !== deps.config.leadPane) return undefined;
+    // A restored lane can have the id the config still names as the lead's: then its own label says so.
+    return (await hcLabels(deps.run, ref))?.["dori.lane"] === lane.key ? undefined : "is the lead's";
+  } catch (e) {
+    return `could not be looked at (${e instanceof Error ? e.message : String(e)})`;
+  }
+};
+
 export const closeLane = async (
   deps: FlowDeps,
   lane: Lane,
@@ -141,14 +154,7 @@ export const closeLane = async (
   }
   let ref = sessionOf(lane);
   if (ref) {
-    // After a restart hc may have given this lane's old id to another lane, the lead or a role.
-    const taken =
-      ref.id === deps.config.leadPane
-        ? "is the lead's"
-        : await otherHolder(deps, ref, lane).then(
-            (holder) => holder && `is ${holder} now`,
-            (e: unknown) => `could not be looked at (${e instanceof Error ? e.message : String(e)})`,
-          );
+    const taken = await takenBy(deps, ref, lane);
     if (taken) {
       cleanup.push(`pane ${ref.id} ${taken}: not closed`);
       ref = undefined;

@@ -5,6 +5,7 @@ import { Reports } from "../src/reports.ts";
 import { restoreLanes } from "../src/restore.ts";
 import type { Runner } from "../src/run.ts";
 import { hcSent } from "./fakes.ts";
+import { hcTerm } from "./hc-runner.ts";
 import { lane, plain, restoreWorld, type RestoreWorld } from "./restore-world.ts";
 
 // What a reopened lane, and the lead, are told; and what is left unsaid.
@@ -136,4 +137,31 @@ test("a refused done claim whose reasons never arrived is told with the wake tex
   expect(w.wakes()).toHaveLength(2);
   expect(refused).toHaveLength(1);
   expect(refused[0]).toEndWith("not done: 'bun test' is (red); no PR; keep working, claim again when fixed.");
+});
+
+test("a lane on hc is told when the lead's id in its brief is not the lead's any more", async () => {
+  const wake = async (leadPane: string, n: number) => {
+    await w.register(lane(n));
+    const d = w.deps();
+    await restoreLanes({ ...d, config: { ...d.config, leadPane } });
+    return w.wakes().at(-1);
+  };
+  expect(await wake("t1", 1)).toContain("report with dori report only");
+  w.world.terminals["t90"] = hcTerm({ labels: { "dori.role": "lead" } });
+  expect(await wake("t90", 2)).not.toContain("dori report");
+});
+
+test("trouble that went away and came back is told to the lead again", async () => {
+  w.world.terminals["t90"] = hcTerm({ labels: { "dori.role": "lead" } });
+  const { session: _session, ...lost } = lane(1);
+  const d = w.deps();
+  const deps = { ...d, config: { ...d.config, leadPane: "t90" } };
+  const told = () => hcSent(w.world).filter((text) => text.startsWith("[DORI]")).length;
+  const after: number[] = [];
+  for (const status of ["working", "working", "closed", "working"] as const) {
+    await w.register({ ...lost, status });
+    await restoreLanes(deps);
+    after.push(told());
+  }
+  expect(after).toEqual([1, 1, 1, 2]);
 });

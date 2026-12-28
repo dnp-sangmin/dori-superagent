@@ -141,8 +141,9 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     const goal = goalStatus(config.sessionsDir, cwdOf(lane), session);
     if ((goal === "paused" || goal === "blocked") && !(await resumeGoal(deps, ref)))
       return fail(`GOAL ${lane.key} is ${goal} and did not resume; not woken, the next dori restore tries again`);
+    const text = await wakeText(deps, rts, { ...found, lane }, step.mark);
     journal.set(lane.key, { ...step, waking: iso(clock) });
-    const sent = await sendVerified(rts, clock, ref, wakeText(deps, lane, session, step.mark, ref.id));
+    const sent = await sendVerified(rts, clock, ref, text);
     if (sent === "failed") {
       journal.set(lane.key, step);
       return fail(`NOT_WOKEN ${lane.key} ${at} refused the text; run dori restore again`);

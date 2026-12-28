@@ -37,7 +37,7 @@ export const clearOld = async (
     old.runtime === "hc" &&
     seen.shellInFront &&
     seen.foreground !== undefined &&
-    (await hcLabels(run, old))["dori.lane"] === lane.key;
+    (await hcLabels(run, old))?.["dori.lane"] === lane.key;
   if (leftover) return rts.for(old).close(old);
   const others = (await registry.scan()).lanes.some(
     (l) => l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(old),

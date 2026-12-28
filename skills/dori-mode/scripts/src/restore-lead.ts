@@ -37,6 +37,7 @@ export const tellLead = async (
 ): Promise<void> => {
   const { back, trouble, text: news } = leadNews(lines);
   if (!config.leadPane) return;
+  if (trouble === "") journal.told = undefined; // the same trouble later on is news again
   // Nothing new, or the trouble the lead knows of. What it was not up to hear in an earlier run still goes.
   const quiet = back === 0 && (trouble === "" || journal.told === trouble);
   const text = [journal.owed, quiet || journal.owed?.includes(news) ? undefined : news].filter(Boolean).join(" ");
@@ -44,7 +45,7 @@ export const tellLead = async (
   const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
   // hc gives old ids out again: the lead's may be another role's or a lane's by now.
   const role = await hcLabels(run, lead).then(
-    (labels) => labels["dori.role"],
+    (labels) => labels?.["dori.role"],
     () => "not readable",
   );
   const taken = (await registry.scan()).lanes.find(

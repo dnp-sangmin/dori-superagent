@@ -168,9 +168,17 @@ test("a terminal adopted with a label this registry does not know stays the lane
   await w.register(lane(2));
   await giveUpIds(d);
   expect((await d.registry.read("lane-2"))?.sessionRef?.id).toBe("t72");
+  w.world.terminals["t73"] = hcTerm({ labels: { "dori.role": "duty" } });
+  const former = await adoptLane(d, {
+    key: "lane-3",
+    title: "t",
+    brief: "/b.md",
+    done: "merged acme/app#1",
+    pane: "hc:t73",
+  });
   if (!adopted) throw new Error("lane-1 was not written");
-  await closeLane(d, adopted, "done");
-  expect(w.world.terminals["t71"]?.state).not.toBe("live");
+  for (const one of [adopted, former]) await closeLane(d, one, "done");
+  expect(["t71", "t73"].map((id) => w.world.terminals[id]?.state)).not.toContain("live");
 });
 
 test("a -- before the prompt goes with it, so the session is not read as text", async () => {
@@ -178,4 +186,27 @@ test("a -- before the prompt goes with it, so the session is not read as text", 
   const d = w.deps();
   await restoreLanes({ ...d, config: { ...d.config, agentCommand: ["omo", "--model", "{model}", "--", "{prompt}"] } });
   expect(w.starts()).toEqual([`omo --session ${sid(1)}`]);
+});
+
+test("a restored lane that has the lead's old id is closed; a terminal dori did not open is not", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.role": "lane", "dori.lane": "lane-1" } });
+  w.world.terminals["t72"] = hcTerm();
+  const d = w.deps();
+  const deps = { ...d, config: { ...d.config, leadPane: "t71" } };
+  await closeLane(deps, lane(1, { model: "m1" }), "done");
+  const other = await closeLane(deps, lane(2, { model: "m1" }), "done");
+  expect(["t71", "t72"].map((id) => w.world.terminals[id]?.state === "live")).toEqual([false, true]);
+  expect(other.lines.join()).toContain("pane t72 is another program now: not closed");
+});
+
+test("a lane closed while its id is being looked at stays closed", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.role": "duty" } });
+  await w.register(lane(1, { status: "done-claimed" }));
+  const d = w.deps();
+  const run: typeof d.run = async (argv, opts) => {
+    if (argv[2] === "get") await d.registry.write(lane(1, { status: "closed" }));
+    return d.run(argv, opts);
+  };
+  await giveUpIds({ ...d, run });
+  expect(await d.registry.read("lane-1")).toMatchObject({ status: "closed", pane: "t71" });
 });

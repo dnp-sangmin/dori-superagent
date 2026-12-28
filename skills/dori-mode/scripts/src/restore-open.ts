@@ -73,7 +73,7 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
   };
   // A run cut off between making a terminal and writing it down left it to nobody but the journal.
   const left = parseRef(journal.last(lane.key) ?? "");
-  const mine = left && (left.runtime !== "hc" || (await hcLabels(deps.run, left))["dori.lane"] === lane.key);
+  const mine = left && (left.runtime !== "hc" || (await hcLabels(deps.run, left))?.["dori.lane"] === lane.key);
   if (left && mine && formatRef(left) !== at(found.ref)) await dropEmpty(rts, left);
   const spec = {
     name: lane.key,

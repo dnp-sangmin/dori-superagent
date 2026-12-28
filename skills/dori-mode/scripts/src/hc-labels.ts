@@ -7,14 +7,19 @@ import { procTable, resolveSession } from "./session-id.ts";
 /** hc's exit code for a terminal it does not have, and the one of a machine without hc. */
 const NO_TERMINAL: ReadonlySet<number> = new Set([3, 127]);
 
-/** The labels dori gave an hc terminal; none for herdr or a terminal that is gone. Throws when hc cannot say. */
-export const hcLabels = async (run: Runner, ref: SessionRef): Promise<Readonly<Record<string, string>>> => {
-  if (ref.runtime !== "hc") return {};
+type Labels = Readonly<Record<string, string>>;
+
+/** The labels of an hc terminal; undefined for herdr or a terminal that is gone. Throws when hc cannot say. */
+export const hcLabels = async (run: Runner, ref: SessionRef): Promise<Labels | undefined> => {
+  if (ref.runtime !== "hc") return undefined;
   const got = await run(["hc", "--json", "get", ref.id]);
-  if (got.code === 0) return (JSON.parse(got.out) as { labels?: Record<string, string> }).labels ?? {};
-  if (NO_TERMINAL.has(got.code)) return {};
+  if (got.code === 0) return (JSON.parse(got.out) as { labels?: Labels }).labels ?? {};
+  if (NO_TERMINAL.has(got.code)) return undefined;
   throw new Error(`${formatRef(ref)}: ${(got.err || got.out).trim()}`.slice(0, 200));
 };
+
+/** What a terminal was opened as: a lane's key, else a role, else "" for one dori did not open. */
+export const openedAs = (labels: Labels): string => labels["dori.lane"] ?? labels["dori.role"] ?? "";
 
 /** Whether the lane's own session runs in this terminal, proved by the agent's command line or its children. */
 const runsIn = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<boolean> => {
@@ -31,17 +36,19 @@ const runsIn = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<bool
 
 /** Who lives in a lane's terminal when it is not the lane: hc gives old ids out again after a restart, to a role as well. */
 export const otherHolder = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<string | undefined> => {
-  const { "dori.lane": label, "dori.role": role } = await hcLabels(deps.run, ref);
-  const holder = label === undefined ? role : `lane ${label}`;
-  if (holder === undefined || label === lane.key) return undefined;
-  // An adopted terminal keeps the label it was opened with. Lanes adopted before that was written down are known by the
-  // closed lane it names, or by their session.
-  if (label !== undefined && label === lane.adoptedLabel) return undefined;
+  const labels = await hcLabels(deps.run, ref);
+  const label = labels?.["dori.lane"];
+  if (!labels || label === lane.key) return undefined;
+  // An adopted terminal keeps what it was opened as. Lanes adopted before that was written down have no model on record,
+  // and are known by the closed lane the label names, or by their session.
+  if (lane.adoptedLabel === openedAs(labels)) return undefined;
+  if (openedAs(labels) === "" && lane.model === undefined) return undefined;
   const { lanes } = await deps.registry.scan();
   const claims = (l: Lane) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(ref);
   const closed = lanes.some((l) => l.key === label && statusOf(l) === "closed");
   if (closed && !lanes.some((l) => l.key !== lane.key && claims(l))) return undefined;
-  return (await runsIn(deps, ref, lane)) ? undefined : holder;
+  if (await runsIn(deps, ref, lane)) return undefined;
+  return label === undefined ? openedAs(labels) || "another program" : `lane ${label}`;
 };
 
 /**
@@ -49,15 +56,19 @@ export const otherHolder = async (deps: FlowDeps, ref: SessionRef, lane: Lane): 
  * its pause, nudge or close would go to the lane living there, and a claim made from there would be taken for its own.
  */
 export const giveUpIds = async (deps: FlowDeps): Promise<void> => {
-  for (const lane of (await deps.registry.scan()).lanes) {
-    if (statusOf(lane) === "closed" || !lane.sessionRef) continue;
-    const holder = await otherHolder(deps, lane.sessionRef, lane).catch(() => undefined); // not told: as it was
+  for (const { key, sessionRef: ref } of (await deps.registry.scan()).lanes) {
+    const lane = await deps.registry.read(key);
+    if (!lane || statusOf(lane) === "closed" || !ref) continue;
+    const holder = await otherHolder(deps, ref, lane).catch(() => undefined); // not told: as it was
     if (!holder) continue;
-    const { sessionRef: ref, pane: _pane, tab: _tab, ...kept } = lane;
+    const latest = await deps.registry.read(key); // closed or moved while hc was asked: that holds
+    if (!latest || statusOf(latest) === "closed" || !latest.sessionRef) continue;
+    if (formatRef(latest.sessionRef) !== formatRef(ref)) continue;
+    const { sessionRef: _ref, pane: _pane, tab: _tab, ...kept } = latest;
     const note = `its terminal ${formatRef(ref)} is gone; ${holder} has that id now`;
     await deps.registry.write({
       ...kept,
-      history: [...(lane.history ?? []), { at: iso(deps.clock), status: statusOf(lane), note }],
+      history: [...(latest.history ?? []), { at: iso(deps.clock), status: statusOf(latest), note }],
     });
   }
 };
