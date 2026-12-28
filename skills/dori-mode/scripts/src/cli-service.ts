@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { type Command, die } from "./cli-context.ts";
 import { configPath } from "./config.ts";
 import { realClock, run } from "./run.ts";
@@ -8,8 +8,8 @@ import { type Host, install, render, type Target, uninstall, writeFiles } from "
 import { status } from "./service/status.ts";
 import { parseServices, type Service, ServiceError } from "./service/table.ts";
 
-/** Beside config.json, so DORI_CONFIG moves both. */
-const tablePath = (): string => join(dirname(configPath()), "services.json");
+/** Beside config.json, so DORI_CONFIG moves both. Absolute: every installed file names it as its owner. */
+const tablePath = (): string => resolve(dirname(configPath()), "services.json");
 
 const readTable = (): Service[] => {
   const path = tablePath();
@@ -53,7 +53,7 @@ const thisHost = (): Host => {
   if (target === undefined) throw new ServiceError(`dori service needs launchd or systemd, not ${process.platform}`);
   const home = homedir();
   const { uid, username } = userInfo();
-  const units = join(process.env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "systemd", "user");
+  const units = join(process.env["XDG_CONFIG_HOME"] || join(home, ".config"), "systemd", "user");
   return {
     target,
     table: tablePath(),

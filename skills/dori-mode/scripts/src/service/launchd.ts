@@ -48,9 +48,9 @@ export function launchdAgent(s: Service): Record<string, Plist> {
 /** launchd reads times in the machine's zone only, and a converted time would be an hour off half the year. */
 function checkZone(s: Service, zone: string | undefined): void {
   const wanted = s.env?.["TZ"];
-  if (typeof s.when === "object" && "at" in s.when && wanted !== undefined && zone !== undefined && wanted !== zone)
+  if (typeof s.when === "object" && "at" in s.when && wanted !== undefined && wanted !== zone)
     throw new ServiceError(
-      `${s.name}: launchd runs "at" in this machine's zone, ${zone}, not in env.TZ ${wanted}; write the times in ${zone} and leave TZ out`,
+      `${s.name}: launchd runs "at" in the machine's own zone (${zone ?? "not known here"}), not in env.TZ ${wanted}; write the times in that zone and leave TZ out`,
     );
 }
 

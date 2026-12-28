@@ -78,6 +78,13 @@ const pendingFile = (h: Host): string => join(h.dir, `.dori-service.${Bun.hash(h
 export const pending = (h: Host): string[] =>
   existsSync(pendingFile(h)) ? readFileSync(pendingFile(h), "utf8").split("\n").filter(Boolean) : [];
 
+/** These are applied: a later failure leaves only the rest for the next install, which then restarts only the rest. */
+function applied(h: Host, files: readonly string[]): void {
+  const left = pending(h).filter((f) => !files.includes(f));
+  if (left.length === 0) rmSync(pendingFile(h), { force: true });
+  else writeFileSync(pendingFile(h), `${left.join("\n")}\n`);
+}
+
 async function must(h: Host, argv: readonly string[]): Promise<void> {
   const r = await h.run(argv);
   if (r.code !== 0) throw new ServiceError(`${argv.join(" ")}: ${r.err || r.out || `exit ${r.code}`}`);
@@ -143,6 +150,13 @@ export async function install(all: readonly Service[], h: Host): Promise<string[
     throw new ServiceError(
       `not written from ${h.table}, so nothing was changed: ${foreign.map(at).join(", ")}. Move it aside or rename the service.`,
     );
+  // launchd knows an agent by its label: one loaded from a file of another name would be stopped in its place.
+  if (h.target === "launchd")
+    for (const f of names)
+      if (!present(at(f)) && (await loaded(h, f)))
+        throw new ServiceError(
+          `${agent(h, f)} is already loaded from another file, so nothing was changed. Unload it or rename the service.`,
+        );
   const before = new Map(names.filter((f) => present(at(f))).map((f) => [f, readFileSync(at(f), "utf8")]));
   const changed = names.filter((f) => before.get(f) !== files[f]);
   const gone = written(h).filter((f) => !names.includes(f));
@@ -167,19 +181,23 @@ export async function install(all: readonly Service[], h: Host): Promise<string[
       if (fresh.includes(f)) await unload(h, f);
       else if (await loaded(h, f)) continue;
       await must(h, ["launchctl", "bootstrap", `gui/${h.uid}`, at(f)]);
+      applied(h, [f]);
     }
   } else {
     await must(h, ["systemctl", "--user", "daemon-reload"]);
     const own = (s: Service): string[] => [...new Set([starter(s), ...(s.alsoAtLogin ? [`${s.name}.service`] : [])])];
     await systemctl(h, ["enable"], services.flatMap(own));
-    const isFresh = (s: Service): boolean => fresh.some((f) => f.replace(SUFFIX.systemd, "") === s.name);
+    const filesOf = (s: Service): string[] => fresh.filter((f) => f.replace(SUFFIX.systemd, "") === s.name);
+    const isFresh = (s: Service): boolean => filesOf(s).length > 0;
     // --no-block: a job that runs at login would otherwise hold the install until it is done.
-    await systemctl(h, ["restart", "--no-block"], services.filter(isFresh).flatMap(own));
+    for (const s of services.filter(isFresh)) {
+      await systemctl(h, ["restart", "--no-block"], own(s));
+      applied(h, filesOf(s));
+    }
     // One that is down comes up again; a login service that ended stays ended.
     const down = services.filter((s) => !isFresh(s) && s.when !== "login").map(starter);
     await systemctl(h, ["start", "--no-block"], down);
   }
-  rmSync(pendingFile(h), { force: true });
   return [`SERVICES ${services.length} changed=${fresh.length} removed=${gone.length}`, ...(await lingerWarning(h))];
 }
 

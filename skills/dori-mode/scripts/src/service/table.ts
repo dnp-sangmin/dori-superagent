@@ -115,6 +115,8 @@ export function parseServices(value: unknown): Service[] {
     }
     const service = entry as unknown as Service;
     if (typeof service.when === "object" && "at" in service.when) service.when.at.forEach(parseClock);
+    if (service.handsOver && typeof service.when === "object")
+      throw new ServiceError(`${where}: "handsOver" is for "always" and "login" only`);
     if (names.has(service.name)) throw new ServiceError(`${where}: named twice`);
     names.add(service.name);
     return service;

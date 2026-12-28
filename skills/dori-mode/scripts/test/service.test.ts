@@ -33,6 +33,7 @@ describe("the table", () => {
     expect(bad({ when: { queue: ["q"] } })).toThrow('"when" cannot be');
     expect(bad({ processType: "Fast" })).toThrow('"processType" cannot be');
     expect(bad({ session: "LoginWindow" })).toThrow('"session" cannot be');
+    expect(bad({ handsOver: true, when: { every: 5 } })).toThrow('"handsOver" is for');
     expect(bad({ name: "../x" })).toThrow('"name" cannot be');
     // An error message ends in logs and transcripts: a token beside the wrong entry stays out of it.
     expect(bad({ env: { TOKEN: "xoxb-1", PORT: 8080, A: "x\nExecStart=/bin/evil" } })).toThrow(
@@ -89,11 +90,12 @@ test("systemd: arguments stay whole, times carry their zone, and a missed one ru
 const onMac = { target: "launchd", home: "/home/d", table: "/home/d/a--b/services.json" } as const;
 test("launchd knows only the machine's zone: a time meant for another one stops with the entry's name", () => {
   expect(() => render(all, { ...onMac, zone: "Europe/Berlin" })).toThrow("weekly: launchd runs");
+  expect(() => render(all, onMac)).toThrow("not known here");
   expect(Object.keys(render(all, { ...onMac, zone: "Asia/Seoul" }))).toContain("weekly.plist");
 });
 
 test("the property list stays valid XML whatever folder the table is in", () => {
-  const text = render(all, onMac)["w.plist"] ?? "";
+  const text = render(all, { ...onMac, zone: "Asia/Seoul" })["w.plist"] ?? "";
   expect(/<!-- (.*) -->/.exec(text)?.[1]).not.toContain("--");
 });
 
@@ -102,7 +104,8 @@ test("the command renders the table beside its config, for this user only, and n
   try {
     const cli = async (...args: string[]) => {
       const proc = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "service", ...args], {
-        env: { PATH: process.env["PATH"], HOME: state.dir, DORI_CONFIG: join(state.dir, "config.json") },
+        env: { PATH: process.env["PATH"], HOME: state.dir, DORI_CONFIG: "./config.json" },
+        cwd: state.dir,
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -116,6 +119,8 @@ test("the command renders the table beside its config, for this user only, and n
     expect(await cli("render", "--target", "systemd", "--out", dir)).toMatchObject({ code: 0, out: ["w.service"] });
     expect(readFileSync(join(dir, "w.service"), "utf8")).toContain(`Environment="A=${state.dir}/x"`);
     expect(statSync(join(dir, "w.service")).mode & 0o777).toBe(0o600);
+    // The owner a file names is the table itself, however the command was told about it.
+    expect(readFileSync(join(dir, "w.service"), "utf8")).toContain(`from ${file};`);
     expect(await cli("render", "--target", "cron", "--out", dir)).toMatchObject({ code: 1 });
     expect((await cli("instal")).err).toContain("usage: dori service");
     writeFileSync(file, "[{");

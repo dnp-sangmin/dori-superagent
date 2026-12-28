@@ -30,7 +30,9 @@ async function launchdState(h: Host, s: Service): Promise<State> {
   if (/could not find service/i.test(r.err)) return { up: false, text: "not installed" };
   if (r.code !== 0) throw new ServiceError(`launchctl print ${s.name}: ${r.err || `exit ${r.code}`}`);
   const field = (name: string): string => new RegExp(`^\\t${name} = (.+)$`, "m").exec(r.out)?.[1] ?? "-";
-  const exit = field("last exit code");
+  // A job ended by a signal has this in place of an exit code.
+  const signal = field("last terminating signal");
+  const exit = signal === "-" ? field("last exit code") : `signal ${signal}`;
   return {
     up: s.when === "always" ? field("state") === "running" : /^(?:0|-|\(never exited\))$/.test(exit),
     text: `${field("state")} exit=${exit} runs=${field("runs")}`,

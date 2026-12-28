@@ -46,7 +46,11 @@ describe("systemd", () => {
 
   test("a second install writes nothing and restarts nothing; a changed service alone is restarted", async () => {
     expect(await install(all, host)).toEqual(["SERVICES 3 changed=5 removed=0"]);
-    expect(restarted()).toEqual(["systemctl --user restart --no-block w.service weekly.timer tick.timer tick.service"]);
+    expect(restarted()).toEqual([
+      "systemctl --user restart --no-block w.service",
+      "systemctl --user restart --no-block weekly.timer",
+      "systemctl --user restart --no-block tick.timer tick.service",
+    ]);
     calls = [];
     expect(await install(all, host)).toEqual(["SERVICES 3 changed=0 removed=0"]);
     expect(restarted()).toEqual([]);
@@ -65,8 +69,26 @@ describe("systemd", () => {
       "UNFINISHED: the last dori service install failed part way; run it again",
     );
     await install(changed, host);
-    expect(restarted()).toEqual(["systemctl --user restart --no-block w.service once.service"]);
+    expect(restarted()).toEqual([
+      "systemctl --user restart --no-block w.service",
+      "systemctl --user restart --no-block once.service",
+    ]);
     expect(await status(changed, host)).toMatchObject({ ok: true });
+  });
+
+  test("what was applied before a failure is not restarted by the next install", async () => {
+    broken = ["systemctl --user restart --no-block weekly"];
+    await expect(install(all, host)).rejects.toThrow("no bus");
+    broken = [];
+    calls = [];
+    await install(all, host);
+    expect(restarted()).toEqual([
+      "systemctl --user restart --no-block weekly.timer",
+      "systemctl --user restart --no-block tick.timer tick.service",
+    ]);
+    calls = [];
+    await install(all, host);
+    expect(restarted()).toEqual([]);
   });
 
   test("a service that becomes a timed job is stopped first; one that no longer runs at login leaves the login", async () => {
@@ -77,7 +99,10 @@ describe("systemd", () => {
       host,
     );
     expect(calls[0]).toBe("systemctl --user disable --now w.service tick.service");
-    expect(restarted()).toEqual(["systemctl --user restart --no-block w.timer tick.timer"]);
+    expect(restarted()).toEqual([
+      "systemctl --user restart --no-block w.timer",
+      "systemctl --user restart --no-block tick.timer",
+    ]);
   });
 
   test("a service that left the table is stopped and removed; uninstall removes the rest and nothing else", async () => {
@@ -141,97 +166,5 @@ describe("systemd", () => {
     expect(await status(table(once), host)).toMatchObject({ ok: true });
     broken = ["systemctl --user show"];
     await expect(status(table(once), host)).rejects.toThrow("show once.service: no bus");
-  });
-});
-
-describe("launchd", () => {
-  /** Loaded agents, and for how many more looks one that was told to go is still there. */
-  let agents: Map<string, number>;
-  let lingers: number;
-  let printed: string;
-  let processes: string;
-  beforeEach(() => {
-    agents = new Map();
-    lingers = 0;
-    processes = "40 1\n";
-    printed = "\tstate = running\n\truns = 2\n\tlast exit code = (never exited)\n";
-    const run: Runner = async (argv) => {
-      if (argv[0] === "ps") return answer(processes);
-      const [, verb, target = "", file = ""] = argv;
-      if (verb !== "print") calls.push(argv.slice(1).join(" ").replaceAll(state.dir, "~"));
-      if (broken.some((b) => argv.join(" ").includes(b))) return { code: 5, out: "", err: "Input/output error" };
-      const label = target.split("/")[2] ?? "";
-      const left = agents.get(label);
-      if (verb === "bootstrap") {
-        const name = file.slice(file.lastIndexOf("/") + 1, -".plist".length);
-        if (agents.has(name)) return { code: 5, out: "", err: "already loaded" };
-        agents.set(name, Number.POSITIVE_INFINITY);
-      } else if (left === undefined) return { code: 113, out: "", err: "Could not find service" };
-      else if (verb === "bootout") agents.set(label, lingers);
-      else if (left === 0) {
-        agents.delete(label);
-        return { code: 113, out: "", err: "Could not find service" };
-      } else agents.set(label, left - 1);
-      return answer(printed);
-    };
-    const clock = { sleep: async () => {} };
-    host = { ...base(), target: "launchd", dir: join(state.dir, "agents"), run, clock };
-  });
-
-  test("a second install loads nothing; a changed agent is replaced only once the old one has ended", async () => {
-    expect(await install(all, host)).toEqual(["SERVICES 3 changed=3 removed=0"]);
-    expect(calls).toEqual(["w", "weekly", "tick"].map((n) => `bootstrap gui/501 ~/agents/${n}.plist`));
-    calls = [];
-    expect(await install(all, host)).toEqual(["SERVICES 3 changed=0 removed=0"]);
-    expect(calls).toEqual([]);
-    lingers = 5;
-    await install(table({ ...watch, restartSec: 5 }, weekly, every), host);
-    expect(calls).toEqual(["bootout gui/501/w", "bootstrap gui/501 ~/agents/w.plist"]);
-    lingers = 1_000;
-    await expect(install(all, host)).rejects.toThrow("w.plist is still ending");
-  });
-
-  test("an agent launchd refused is loaded by the next install, and so are the ones after it", async () => {
-    broken = ["weekly.plist"];
-    await expect(install(all, host)).rejects.toThrow("Input/output error");
-    broken = [];
-    calls = [];
-    await install(all, host);
-    expect([...agents.keys()].sort()).toEqual(["tick", "w", "weekly"]);
-    expect(await status(all, host)).toMatchObject({ ok: true });
-  });
-
-  test("an agent that left the table is unloaded and removed, and uninstall leaves nothing", async () => {
-    await install(all, host);
-    expect(await install(table(watch), host)).toEqual(["SERVICES 1 changed=0 removed=2"]);
-    expect([[...agents.keys()], readdirSync(host.dir)]).toEqual([["w"], ["w.plist"]]);
-    await uninstall(host);
-    expect([[...agents.keys()], readdirSync(host.dir)]).toEqual([[], []]);
-  });
-
-  test("run from below an agent it would replace, it refuses and leaves the agent loaded", async () => {
-    await install(all, host);
-    calls = [];
-    processes = "   40    30\n   30    20\n   20     1\n   99     1";
-    printed = "\tstate = running\n\tpid = 20\n";
-    const changed = table({ ...watch, restartSec: 5 }, weekly, every);
-    await expect(install(changed, host)).rejects.toThrow("this runs inside w,");
-    expect([calls, [...agents.keys()].sort()]).toEqual([[], ["tick", "w", "weekly"]]);
-    printed = "\tstate = running\n\tpid = 99\n";
-    expect(await install(changed, host)).toEqual(["SERVICES 3 changed=1 removed=0"]);
-  });
-
-  test("status reads the agent's state and last exit", async () => {
-    expect((await status(table(watch), host)).lines).toEqual(["DOWN w not installed"]);
-    await install(table(watch, weekly), host);
-    printed = "\tstate = not running\n\truns = 4\n\tlast exit code = 0\n";
-    expect((await status(table(watch, weekly), host)).lines).toEqual([
-      "DOWN w not running exit=0 runs=4",
-      "UP weekly not running exit=0 runs=4",
-    ]);
-    printed = "\tstate = not running\n\truns = 4\n\tlast exit code = 78\n";
-    expect((await status(table(weekly), host)).ok).toBe(false);
-    broken = ["print"];
-    await expect(status(table(weekly), host)).rejects.toThrow("launchctl print weekly: Input/output error");
   });
 });

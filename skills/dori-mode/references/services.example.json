@@ -4,7 +4,10 @@
     "run": ["~/.local/bin/herdr", "server"],
     "when": "always",
     "restartSec": 10,
-    "handsOver": true
+    "handsOver": true,
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
   },
   {
     "name": "dori.restore",
