@@ -58,37 +58,55 @@ async function bareShell(d: Deps, ref: SessionRef, probe: Probe): Promise<boolea
 
 const SETTLE_S = 15;
 
+const isRole = (role: Role, { foreground }: Probe): boolean =>
+  foreground?.some(({ argv }) => RUNS[role](argv)) === true;
+const isAgent = (role: Role): boolean => role === "lead" || role === "duty";
+
 /**
- * Right after herdr's server starts, a pane is listed before its process can be named, then shows a shell, then
- * whatever starts the agent, and a shell may still be running its own startup files. Until it holds the role or an idle
- * reopened agent it gets a moment to settle. herdr starts no loop, so for one a prompt seen twice in a row will stay.
+ * herdr's server answers before it has its panes back: one is gone at first, then listed without a process, then shows
+ * a shell, maybe with its startup files still running, then whatever starts the agent. Until the terminal holds the role
+ * or an idle reopened agent it gets a moment. herdr starts no loop, so for one a prompt seen twice in a row will stay.
  */
+export async function settle(
+  rt: SessionRuntime,
+  ref: SessionRef,
+  role: Role,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  if (ref.runtime !== "herdr") return;
+  for (let i = 0, before = false; i < SETTLE_S; i++) {
+    const probe = await rt.probe(ref);
+    if (isRole(role, probe) || (isAgent(role) && reopened(probe)?.idle)) return;
+    const prompt =
+      !isAgent(role) &&
+      probe.foreground !== undefined &&
+      probe.foreground.length > 0 &&
+      probe.foreground.every(atPrompt);
+    if (prompt && before) return;
+    before = prompt;
+    await sleep(1_000);
+  }
+}
+
 export async function heldBy(
   d: Deps,
   rt: SessionRuntime,
   ref: SessionRef,
   role: Role,
-  sleep: (ms: number) => Promise<void>,
 ): Promise<{ held: Held; cwd: string | undefined }> {
-  const isAgent = role === "lead" || role === "duty";
-  const isRole = (p: Probe): boolean => p.foreground?.some(({ argv }) => RUNS[role](argv)) === true;
-  const prompt = (p: Probe): boolean =>
-    p.foreground !== undefined && p.foreground.length > 0 && p.foreground.every(atPrompt);
-  let probe = await rt.probe(ref);
-  for (let i = 0, before = false; ref.runtime === "herdr" && i < SETTLE_S; i++) {
-    if (probe.status === "gone" || isRole(probe) || (isAgent && reopened(probe)?.idle)) break;
-    const now = !isAgent && prompt(probe);
-    if (now && before) break;
-    before = now;
-    await sleep(1_000);
-    probe = await rt.probe(ref);
-  }
+  const probe = await rt.probe(ref);
   const cwd = probe.cwd;
   if (probe.status === "gone") return { held: { by: "nobody" }, cwd };
-  if (isRole(probe)) return { held: { by: "role" }, cwd };
-  const stray = isAgent && ref.runtime === "herdr" ? reopened(probe) : undefined;
+  if (isRole(role, probe)) return { held: { by: "role" }, cwd };
+  const stray = isAgent(role) && ref.runtime === "herdr" ? reopened(probe) : undefined;
   if (stray) return { held: stray, cwd };
   return { held: { by: (await bareShell(d, ref, probe)) ? "shell" : "something" }, cwd };
+}
+
+/** Whether an agent holds this session anywhere on the machine: two of them would write one conversation. */
+export async function sessionRuns(d: Deps, id: string): Promise<boolean> {
+  const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));
+  return code === 0 && stdout.split("\n").some((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args));
 }
 
 /** Waits, for 5 s at most, until a typed command has left the prompt: a second run would find it bare and type again. */

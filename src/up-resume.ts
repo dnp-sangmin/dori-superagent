@@ -16,7 +16,7 @@ import { refFromText, refText } from "./refs.ts";
 import { groupId } from "./runtime/group.ts";
 import { type CreateSpec, openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
-import { heldBy, leavesPrompt } from "./up-pane.ts";
+import { heldBy, leavesPrompt, sessionRuns, settle } from "./up-pane.ts";
 
 const RUNTIME_WAIT_S = 60;
 const RESTARTED =
@@ -117,20 +117,34 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       }
       if (session) record(role, session, [to]);
     };
+    /** Where the role is; a move that was cut off had already opened its last terminal. */
+    const placeOf = (role: Role): SessionRef | undefined => {
+      const ref = d.store.roles()[role];
+      const refs = sessions[role]?.refs ?? [];
+      return ref && refs.includes(refText(ref)) ? refFromText(refs.at(-1) ?? "") : ref;
+    };
+    await Promise.all(
+      ORDER.map(async (role) => {
+        const ref = placeOf(role);
+        if (ref === undefined || silent.get(d.runtimes.for(ref)) !== undefined) return;
+        // A probe that fails fails again below, where it is said.
+        await settle(d.runtimes.for(ref), ref, role, sleep).catch(() => {});
+      }),
+    );
     const opened: Opened = {};
     const open = async (role: Role): Promise<RoleUp> => {
       const isAgent = role === "lead" || role === "duty";
       let old = d.store.roles()[role];
       const mine = old && sessions[role]?.refs.includes(refText(old)) ? sessions[role] : undefined;
       if (old && mine && mine.refs.length > 1) {
-        old = refFromText(mine.refs.at(-1) ?? "");
+        old = placeOf(role) ?? old;
         await settleIn(role, mine, refFromText(mine.refs[0] ?? ""), old);
       }
       const own = old && d.runtimes.for(old);
       const noAnswer = silent.get(own ?? main);
       if (noAnswer !== undefined) return { role, ref: old, did: "unreachable", why: noAnswer };
       const { held, cwd: paneCwd } =
-        old && own ? await heldBy(d, own, old, role, sleep) : { held: { by: "nobody" } as const, cwd: undefined };
+        old && own ? await heldBy(d, own, old, role) : { held: { by: "nobody" } as const, cwd: undefined };
       const stray = held.by === "reopened" ? held : undefined;
       let ref = old;
       let did: RoleUp["did"] = stray ? "busy" : held.by === "something" ? "unsure" : "kept";
@@ -142,6 +156,8 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
         const at = (known === mine?.id ? mine?.cwd : paneCwd) ?? cwd;
         const session = isAgent ? { id: known ?? randomUUID(), cwd: at } : undefined;
+        if (session && !stray && (await sessionRuns(d, session.id)))
+          throw new Error(`an agent runs its session ${session.id} in another terminal; close that one`);
         // Written before the agent opens under this id, so a run cut off here still knows it.
         if (session) record(role, session, [old]);
         const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
