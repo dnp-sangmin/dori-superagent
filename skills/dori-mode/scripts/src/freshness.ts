@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { checkPausedLane } from "./pause.ts";
-import { nudgeDue, nudgeSilent, wakeLane } from "./nudge.ts";
+import { nudgeSilent, wakeLane } from "./nudge.ts";
 import { runtimesOf } from "./run.ts";
 import { closedMeanwhile, readScreen } from "./sessions.ts";
 import { type Lane, sessionOf, statusOf } from "./registry.ts";
@@ -187,7 +187,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     }
     if (progress?.state === "stalled") {
       // A stalled lane needs a person, except one its model provider failed: a message starts that one again.
-      if (providerFailed && nudgeDue(deps, latest)) await wakeLane(deps, ref, latest, acts);
+      if (providerFailed) await wakeLane({ deps, ref, now, acts }, latest);
       return;
     }
     // A blocker, question, halted or done lane is not nudged, but its report still reaches the thread.
@@ -196,7 +196,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     const silentMin = Math.round((now - heard) / 60_000);
     let current = latest;
     if (running && silentMin >= deps.config.nudgeAfterMin && (current.lastNudgeAt ?? 0) < heard) {
-      current = await nudgeSilent(deps, ref, current, silentMin, acts);
+      current = await nudgeSilent({ deps, ref, now, acts }, current, silentMin);
     }
     const hook = deps.config.hooks.threadReply;
     // The post waits for the thread to be quiet, not the lane: a report resets the nudge clock only, so a lane that

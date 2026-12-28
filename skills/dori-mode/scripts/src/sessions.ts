@@ -115,6 +115,7 @@ export const sendVerified = async (
   ref: SessionRef,
   text: string,
   when?: DeliverWhen,
+  force = false,
 ): Promise<Delivery> => {
   if (/`|\$\(/.test(text)) throw new UnsafeTextError("refusing to send text containing a backtick or $(");
   const before = await statusLookup(rts, ref);
@@ -123,7 +124,7 @@ export const sendVerified = async (
   if (before.status === undefined || !ALIVE_STATUSES.has(before.status)) return "failed";
   const outcome = await rts
     .for(ref)
-    .deliver(ref, text, { when: when ?? (before.status === "working" ? "working" : "idle") });
+    .deliver(ref, text, { when: when ?? (before.status === "working" ? "working" : "idle"), force });
   if (outcome.kind === "no-agent" || outcome.kind === "not-ready") return "failed";
   if (outcome.kind === "ambiguous") {
     // The text may already be there: report it and let the caller decide, never send it again.

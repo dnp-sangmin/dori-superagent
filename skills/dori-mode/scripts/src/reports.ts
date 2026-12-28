@@ -97,9 +97,6 @@ export const parseEvent = (line: string, key: string): LaneEvent => {
   throw new ReportError(`invalid report kind or activity state for ${key}`);
 };
 
-// One O_APPEND write per event: concurrent lane/lead writers cannot overwrite
-// each other's state. The last event is the persisted progress state; no
-// second mutable snapshot can race with this journal or registry done claims.
 const COMPACTION_FAILED =
   /compaction (?:failed|failure|error)|failed to compact|error (?:during|in) compaction|auto-?compaction failed/gi;
 
@@ -107,13 +104,16 @@ const inputAt = (visible: string): number => [...visible.matchAll(/^\s*❯/gm)].
 /**
  * The lane's turn ended because the model provider failed, and any message starts it again. omo says so under its input:
  * `failed · provider_error`, or, once a goal gave up trying, that goal's cap with the provider's error as the last thing
- * said above the input. A failed compaction is not this: a message cannot restart it.
+ * said above the input. A failed compaction is not this: a message cannot restart it. A draft in the input means a person
+ * is at the pane already.
  */
 export const stoppedByProvider = (screen: string): boolean => {
   const visible = Bun.stripANSI(screen);
   if (visible.search(COMPACTION_FAILED) >= 0) return false;
   const at = inputAt(visible);
-  const footer = visible.slice(at);
+  const [input = "", ...under] = visible.slice(at).trimStart().split("\n");
+  if (input.trim() !== "❯") return false;
+  const footer = under.join("\n");
   if (footer.includes("failed · provider_error")) return true;
   const last = visible
     .slice(0, at)
@@ -126,6 +126,9 @@ export const stoppedByProvider = (screen: string): boolean => {
   );
 };
 
+// One O_APPEND write per event: concurrent lane/lead writers cannot overwrite
+// each other's state. The last event is the persisted progress state; no
+// second mutable snapshot can race with this journal or registry done claims.
 export class Reports {
   constructor(readonly stateDir: string) {}
 

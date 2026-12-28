@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { freshnessTick } from "../src/freshness.ts";
 import { Reports } from "../src/reports.ts";
 import type { Lane } from "../src/registry.ts";
-import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
+import { depsFor, fakeClock, newWorld, sent, withState } from "./fakes.ts";
 
 const T0 = Date.parse("2026-01-01T12:00:00Z");
 
@@ -213,19 +213,22 @@ test.each([
     PROVIDER_FAILED + "❯ \nGoal blocked: needs a decision waiting_human · goal_blocked\n",
     0,
   ],
+  ["a person typing in the stopped lane", FAILED_TURN.replace("❯ ", "❯ switch to the other mod"), 0],
   ["a failed compaction", `Error: compaction failed\n${FAILED_TURN}`, 0],
   ["a plain idle prompt", "❯ ", 0],
-])("%s: woken at most once per nudgeAfterMin", async (_name, screen, times) => {
+])("%s: told to go on at most once per nudgeAfterMin", async (_name, screen, times) => {
   reports.report(lane.key, "milestone", "started", T0);
   const world = newWorld();
-  world.screen = screen;
+  // An idle prompt first: a person who types comes to a lane that has already stopped.
+  world.screen = "❯ ";
+  world.panes = [{ pane_id: "w:p7", workspace_id: "w", agent: "omo", agent_status: "idle" }];
   const clock = fakeClock(T0);
   const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20 });
   await deps.registry.write({ ...lane, status: "working" });
-  let nudged = 0;
-  for (let min = 5; min <= 75; min += 5) {
+  for (let min = 5; min <= 85; min += 5) {
+    if (min > 25) world.screen = screen;
     clock.at = T0 + min * MIN;
-    nudged += (await freshnessTick(deps, "/home/test")).filter((act) => act.kind === "nudged").length;
+    await freshnessTick(deps, "/home/test");
   }
-  expect(nudged).toBe(times);
+  expect(sent(world).filter((text) => text.includes("Go on where you stopped"))).toHaveLength(times);
 });
