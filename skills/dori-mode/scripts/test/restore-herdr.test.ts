@@ -23,7 +23,8 @@ test("an omo that herdr brought back without the lane's flags is closed before t
   const second = await restoreLanes(d);
   expect([first.exitCode, ...plain(first.lines).slice(0, 2)]).toEqual([0, "OPENED lane-1", "OPENED lane-2"]);
   expect(plain(second.lines)).toEqual(["LIVE lane-1", "LIVE lane-2"]);
-  expect(done(w, "close").toSorted()).toEqual(["w1:p1", "w1:p2"]);
+  // The other pane holds only a shell, which nothing shows to be the lane's.
+  expect(done(w, "close")).toEqual(["w1:p1"]);
   const at = (verb: string, part: string) =>
     w.world.calls.findIndex((c) => c[2] === verb && c.slice(3).join(" ").includes(part));
   expect(at("close", "w1:p1")).toBeLessThan(at("run", sid(1)));
@@ -116,4 +117,30 @@ test("a bare omo in a session that is only guessed to be the lane's is not a liv
     lines: ["LEFT lane-1: herdr:w1:p1: an omo herdr reopened runs there, in a session that is not surely the lane's"],
   });
   expect(done(w, "close")).toEqual([]);
+});
+
+test("a new pane that gets an old id, the lane's own or another lane's of the same batch, is not closed", async () => {
+  await w.register(lane(1), lane(2), lane(3));
+  const d = herdr(w, [], { ids: ["w1:p1", "w1:p3", "w1:p2"] });
+  const first = await restoreLanes(d);
+  expect([first.exitCode, ...plain(first.lines).slice(0, 3)]).toEqual([
+    0,
+    "OPENED lane-1",
+    "OPENED lane-2",
+    "OPENED lane-3",
+  ]);
+  expect(done(w, "close")).toEqual([]);
+  expect(plain((await restoreLanes(d)).lines)).toEqual(["LIVE lane-1", "LIVE lane-2", "LIVE lane-3"]);
+});
+
+test("a pane that cannot be closed again is named beside the reason the lane was left", async () => {
+  await w.register(lane(1));
+  const d = herdr(w, []);
+  const run: Runner = async (argv, opts) => {
+    if (argv[2] === "create") w.hands.table = `77 1 omo --session ${sid(1)}`;
+    return argv[2] === "close" ? { code: 1, out: "", err: "busy" } : d.run(argv, opts);
+  };
+  expect((await restoreLanes({ ...d, run })).lines).toEqual([
+    "LEFT lane-1: its session is open as pid 77; the pane made for it, herdr:w1:p51, could not be closed",
+  ]);
 });

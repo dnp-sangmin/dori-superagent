@@ -109,7 +109,7 @@ Use `dori catalog` to list commands and `dori catalog <command>` for one command
 | `dori worklog add` / `next` / `note` / `close` / `list` | the lead's record of owner requests, each with its source, next step, notes and result; survives compaction |
 | `dori worklog find <literal>` | return matching titles and a revision for the entire matching set. |
 | `dori worklog show <id> [--if-changed REV]` | read one open or closed item and its revision. Pass that revision again to omit unchanged content. This checks the recorded item only. Verify its external source separately. |
-| `dori restore [--dry-run] [--paused]` | after a reboot or a dead terminal runtime: open each open lane again with its own command, in its own session; safe to run again |
+| `dori restore [--dry-run] [--paused]` | after a reboot or a dead herdr: open each open herdr lane again with its own command, in its own session; adopted and hc lanes are only named; safe to run again |
 | `dori pause` / `dori resume` | the owner said wait: no nudges, goal paused, running turn stopped; and back |
 | `dori watch` | the 5-minute auto-close watcher (run it as a persistent monitor) |
 | `dori freshness` | nudge silent lanes, post their last report to their thread; block lanes at their wall, token or cost ceiling; flag hung calls |
