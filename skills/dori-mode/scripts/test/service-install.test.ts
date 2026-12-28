@@ -31,12 +31,14 @@ afterEach(() => state.done());
 
 describe("systemd", () => {
   let show: (unit: string) => string;
+  let processes: string;
   beforeEach(() => {
     show = () => "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nSubState=x\nResult=success\nNRestarts=3";
     const run: Runner = async (argv) => {
       const call = argv.join(" ");
       calls.push(call);
       if (broken.some((b) => call.startsWith(b))) return { code: 1, out: "", err: "no bus" };
+      if (argv[0] === "ps") return answer(processes);
       return answer(argv[0] === "loginctl" ? "yes" : argv[2] === "show" ? show(String(argv[3])) : "");
     };
     const clock = { sleep: async () => {} };
@@ -154,6 +156,18 @@ describe("systemd", () => {
     broken = [];
     await install(table(watch), host);
     expect(await status(table(watch), host)).toMatchObject({ ok: true });
+  });
+
+  test("a program that hands over is DOWN once only what it started is left", async () => {
+    const herdr = table({ name: "h", run: ["/bin/herdr", "server"], when: "always", handsOver: true });
+    await install(herdr, host);
+    const group = "/user.slice/h.service";
+    show = () => `LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nMainPID=0\nControlGroup=${group}`;
+    processes = `0::${group} /new/herdr-new server\n0::${group} sleep 9`;
+    expect(await status(herdr, host)).toMatchObject({ ok: true });
+    processes = `0::${group} sleep 9\n0::/other /bin/herdr server`;
+    const { ok, lines } = await status(herdr, host);
+    expect([ok, lines[0]]).toEqual([false, expect.stringContaining("DOWN h herdr is gone and only what it started")]);
   });
 
   test("lingering off is said with the line that turns it on", async () => {

@@ -33,6 +33,7 @@ describe("the table", () => {
     expect(bad({ when: { queue: ["q"] } })).toThrow('"when" cannot be');
     expect(bad({ processType: "Fast" })).toThrow('"processType" cannot be');
     expect(bad({ session: "LoginWindow" })).toThrow('"session" cannot be');
+    expect(bad({ handsOver: true, when: { every: 5 } })).toThrow('"handsOver" is for');
     expect(bad({ name: "../x" })).toThrow('"name" cannot be');
     // An error message ends in logs and transcripts: a token beside the wrong entry stays out of it.
     expect(bad({ env: { TOKEN: "xoxb-1", PORT: 8080, A: "x\nExecStart=/bin/evil" } })).toThrow(
@@ -72,6 +73,11 @@ test("systemd: arguments stay whole, times carry their zone, and a missed one ru
   expect(files["w.service"]).toContain('ExecStart="/home/d/bin/watch" "a b" "q\\"$$HOME 100%%"\n');
   expect(files["w.service"]).toContain("Restart=always\nRestartSec=30\n");
   expect(files["w.service"]).toContain("OOMPolicy=continue\n");
+  expect(files["w.service"]).not.toContain("ExitType");
+  const herdr = parseServices([{ ...watch, handsOver: true }]);
+  expect(render(herdr, { target: "systemd", home: "/home/d", table: "/t" })["w.service"]).toContain(
+    "ExitType=cgroup\n",
+  );
   expect(files["weekly.timer"]).toContain(
     "OnCalendar=Mon *-*-* 06:00:00 Asia/Seoul\nOnCalendar=*-*-* 18:05:00 Asia/Seoul\n",
   );
