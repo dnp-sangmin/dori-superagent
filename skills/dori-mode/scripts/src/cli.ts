@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { type Command, die, makeCli } from "./cli-context.ts";
 import { journalCommands, journalErrors } from "./cli-journal.ts";
 import { laneCommands } from "./cli-lanes.ts";
+import { leadWake } from "./cli-lead-wake.ts";
 import { memory } from "./cli-memory.ts";
 import { messengerCommands, messengerErrors } from "./cli-messenger.ts";
 import { opsCommands } from "./cli-ops.ts";
@@ -57,6 +58,8 @@ const USAGE = `dori <command> [options]
   service render --target launchd|systemd --out DIR [--home DIR]
                                        write the files only; starts nothing
   watch                                long-running: emits LANE_* lines every 30 s
+  lead-wake                            long-running, for the lead: every new line the watchers wrote to <stateDir>/wake/*.log,
+                                       from where the last lead stopped
   freshness [--loop MIN]               nudge silent lanes, post their last report via hooks.threadReply
   dead-panes [--loop MIN]              print DEAD_PANE <id> for stopped agent panes
   guard [--loop MIN]                   host load, memory, disk and pane-count alerts
@@ -127,6 +130,7 @@ const flags = parseArgs({
 const commands: Readonly<Record<string, Command>> = {
   memory,
   service,
+  "lead-wake": leadWake,
   ...journalCommands,
   ...laneCommands,
   ...opsCommands,
