@@ -13,7 +13,7 @@ import { resumeGoal } from "./pause.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { dropEmpty } from "./restore-clear.ts";
 import { current, type Opening, openLane } from "./restore-open.ts";
-import { type Found, planRestore, processes, waitingFor } from "./restore-plan.ts";
+import { type Found, type Placed, planRestore, processes, waitingFor } from "./restore-plan.ts";
 import { tellLead } from "./restore-lead.ts";
 import { busy, Journal } from "./restore-state.ts";
 import { iso, runtimesOf } from "./run.ts";
@@ -102,7 +102,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
   const cwdOf = (lane: Lane): string => lane.cwd ?? config.defaultCwd;
   const opening: Opening = { deps, rts, journal, boot, homeOf };
   /** The status its agent settled on; undefined when none showed in time. `blocked` is an agent too: it waits at a prompt. */
-  const settled = async ({ ref }: Found): Promise<string | undefined> => {
+  const settled = async ({ ref }: Placed): Promise<string | undefined> => {
     const tries = Math.max(1, Math.ceil((config.startupWaitSeconds * 1_000) / POLL_MS));
     for (let i = 0; i < tries; i++) {
       const { status } = await statusLookup(rts, ref);
@@ -111,7 +111,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     }
     return undefined;
   };
-  const wake = async (found: Found): Promise<void> => {
+  const wake = async (found: Placed): Promise<void> => {
     const { ref, session } = found;
     const lane = await current(registry, found);
     const at = formatRef(ref);
@@ -154,7 +154,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
   };
 
   /** One lane's trouble is a line of the report; the others go on. */
-  const bringBack = async (found: Found, start: (found: Found) => Promise<Found>): Promise<void> => {
+  const bringBack = async <F extends Found>(found: F, start: (found: F) => Promise<Placed>): Promise<void> => {
     try {
       const up = await start(found);
       const status = await settled(up);

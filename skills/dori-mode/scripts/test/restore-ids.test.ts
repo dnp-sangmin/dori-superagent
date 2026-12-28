@@ -8,7 +8,7 @@ import { systemBootId } from "../src/restore-state.ts";
 import { run as realRun } from "../src/run.ts";
 import { sessionDirFor } from "../src/session-id.ts";
 import { hcTerm } from "./hc-runner.ts";
-import { lane, restoreWorld, type RestoreWorld, sid } from "./restore-world.ts";
+import { lane, plain, restoreWorld, type RestoreWorld, sid } from "./restore-world.ts";
 
 // hc counts its terminals from t1 again after a restart, so an id in the registry can name someone else's terminal.
 let w: RestoreWorld;
@@ -25,6 +25,31 @@ test("a done lane whose old id went to a reopened lane gives it up, and closing 
   expect(done?.sessionRef).toBeUndefined();
   expect(done?.history?.at(-1)?.note).toBe("its terminal hc:t1 is gone; lane lane-1 has that id now");
   expect((await d.registry.read("lane-1"))?.sessionRef?.id).toBe("t1");
+  // Its claim did not hold: open again, it has no terminal to look at, only its session.
+  if (!done) throw new Error("lane-2 is gone from the registry");
+  await d.registry.write({ ...done, status: "not-done" });
+  const again = await restoreLanes(d);
+  expect(again.exitCode).toBe(0);
+  expect(plain(again.lines)).toEqual(["LIVE lane-1", "WOKEN lane-2"]);
+  expect(w.starts().filter((line) => line.includes(sid(2)))).toHaveLength(1);
+});
+
+test("an open lane without a terminal on record is left alone while its agent runs somewhere", async () => {
+  const { sessionRef: _ref, pane: _pane, ...bare } = lane(1);
+  await w.register(bare);
+  w.hands.table += `\n900 1 omo --session ${sid(1)}`;
+  const r = await restoreLanes(w.deps());
+  expect(r.lines).toEqual([
+    "ELSEWHERE lane-1 still runs as pid 900, in a terminal the registry does not name; left alone",
+  ]);
+  expect(w.starts()).toEqual([]);
+});
+
+test("a lane whose model was never written down keeps the one of its session", async () => {
+  await w.register(lane(1), lane(2, { model: "acme/m2" }));
+  await restoreLanes(w.deps());
+  const flags = (n: number) => /--model '?([^' ]+)/.exec(w.starts().find((line) => line.includes(sid(n))) ?? "")?.[1];
+  expect([flags(1), flags(2)]).toEqual([undefined, "acme/m2"]);
 });
 
 test("closing a lane never ends a terminal that is labelled as another lane's", async () => {
@@ -35,6 +60,21 @@ test("closing a lane never ends a terminal that is labelled as another lane's", 
   expect(r.closed).toBe(true);
   expect(r.lines.join()).toContain("pane t71 is lane lane-9 now: not closed");
   expect(w.world.terminals["t71"]?.state).toBe("live");
+});
+
+test("closing a lane ends neither a role's nor the lead's terminal, nor one hc cannot tell of", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.role": "duty" } });
+  w.world.terminals["t72"] = hcTerm();
+  w.world.terminals["t73"] = hcTerm();
+  const d = w.deps();
+  const run: typeof d.run = async (argv, opts) =>
+    argv[2] === "get" && argv[3] === "t73" ? { code: 5, out: "", err: "unavailable" } : d.run(argv, opts);
+  const deps = { ...d, run, config: { ...d.config, leadPane: "t72" } };
+  const said = async (n: number) => (await closeLane(deps, lane(n), "done")).lines.join();
+  expect(await said(1)).toContain("pane t71 is duty now: not closed");
+  expect(await said(2)).toContain("pane t72 is the lead's: not closed");
+  expect(await said(3)).toContain("pane t73 could not be looked at (hc:t73: unavailable): not closed");
+  expect(["t71", "t72", "t73"].map((id) => w.world.terminals[id]?.state)).toEqual(["live", "live", "live"]);
 });
 
 test("a session kept in another folder than the lane's is named and left alone", async () => {

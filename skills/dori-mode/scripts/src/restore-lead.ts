@@ -43,7 +43,10 @@ export const tellLead = async (
   if (!text) return;
   const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
   // hc gives old ids out again: the lead's may be another role's or a lane's by now.
-  const role = (await hcLabels(run, lead))["dori.role"];
+  const role = await hcLabels(run, lead).then(
+    (labels) => labels["dori.role"],
+    () => "not readable",
+  );
   const taken = (await registry.scan()).lanes.find(
     (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
   );

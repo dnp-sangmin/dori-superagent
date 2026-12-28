@@ -7,7 +7,7 @@ import { quoteForPane } from "./launch-footer.ts";
 import { type Lane, type Registry, sessionFields, statusOf } from "./registry.ts";
 import type { RestoreDeps } from "./restore.ts";
 import { clearOld, dropEmpty } from "./restore-clear.ts";
-import { type Found, processes, runningAs } from "./restore-plan.ts";
+import { type Found, type Placed, processes, runningAs } from "./restore-plan.ts";
 import type { Journal } from "./restore-state.ts";
 import { type ChosenRuntimes, iso } from "./run.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
@@ -36,16 +36,28 @@ const takeId = async ({ registry, clock }: RestoreDeps, key: string, ref: Sessio
   }
 };
 
+const at = (ref: SessionRef | undefined): string | undefined => ref && formatRef(ref);
+
 /** The lane as it is now: a batch can come minutes after the plan, and a close or a pause in between holds. */
 export const current = async (registry: Registry, { lane, ref }: Found): Promise<Lane> => {
   const now = await registry.read(lane.key);
   if (!now || statusOf(now) === "closed") throw new Error("was closed meanwhile");
-  if (!now.sessionRef || formatRef(now.sessionRef) !== formatRef(ref))
-    throw new Error("moved to another terminal meanwhile");
+  if (at(now.sessionRef) !== at(ref)) throw new Error("moved to another terminal meanwhile");
   return now;
 };
+
+/**
+ * The agent's command without its prompt. A lane whose model was never written down (an adopted one) gets no model
+ * flag either: the agent then goes on with the model its session had, where the default could be another.
+ */
+const commandFor = (agentCommand: readonly string[], model: string | undefined): string[] => {
+  const parts = agentCommand.filter((part) => !part.includes("{prompt}"));
+  if (model !== undefined) return fill(parts, { model });
+  return parts.filter((part, i) => !part.includes("{model}") && !(part.startsWith("-") && parts[i + 1] === "{model}"));
+};
+
 /** Opens the lane's session in a new terminal, with the old one out of the way and the registry written before the agent starts. */
-export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, found: Found): Promise<Found> => {
+export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, found: Found): Promise<Placed> => {
   const { config, clock, registry } = deps;
   const { session } = found;
   const lane = await current(registry, found);
@@ -58,7 +70,7 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
   // A run cut off between making a terminal and writing it down left it to nobody but the journal.
   const left = parseRef(journal.last(lane.key) ?? "");
   const mine = left && (left.runtime !== "hc" || (await hcLabels(deps.run, left))["dori.lane"] === lane.key);
-  if (left && mine && formatRef(left) !== formatRef(found.ref)) await dropEmpty(rts, left);
+  if (left && mine && formatRef(left) !== at(found.ref)) await dropEmpty(rts, left);
   const spec = {
     name: lane.key,
     role: "lane",
@@ -74,7 +86,7 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
   let latest: Lane;
   try {
     // hc may have given the new terminal the very id the lane had before the restart: then there is no old one.
-    if (formatRef(ref) !== formatRef(found.ref)) await clearOld(deps, rts, found);
+    if (found.ref && at(ref) !== at(found.ref)) await clearOld(deps, rts, { ...found, ref: found.ref });
     // Minutes may lie between the plan and this batch, and a person may have opened the session by hand.
     const other = runningAs(await processes(deps.run), lane, session);
     if (other) throw new Error(`ELSEWHERE by now, as pid ${other.pid}; left alone`);
@@ -96,14 +108,7 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
   };
   await registry.write(moved);
   await takeId(deps, lane.key, ref);
-  const argv = [
-    ...fill(
-      config.agentCommand.filter((part) => !part.includes("{prompt}")),
-      { model },
-    ),
-    "--session",
-    session,
-  ];
+  const argv = [...commandFor(config.agentCommand, lane.model), "--session", session];
   try {
     await runtime.start(ref, argv.map(quoteForPane).join(" "));
   } catch (e) {

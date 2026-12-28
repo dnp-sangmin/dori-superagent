@@ -16,15 +16,13 @@ beforeEach(() => {
 afterEach(() => w.state.done());
 
 test("every lane comes back in its own session and is woken once, however often restore runs", async () => {
-  await w.register(...[1, 2, 3, 4].map((n) => lane(n)));
+  await w.register(...[1, 2, 3, 4].map((n) => lane(n, { model: "m1" })));
 
   const first = await restoreLanes(w.deps());
   const second = await restoreLanes(w.deps());
 
   expect(first.exitCode).toBe(0);
-  expect(w.starts().sort()).toEqual(
-    [1, 2, 3, 4].map((n) => `omo --model ${w.deps().config.defaultModel} --session ${sid(n)}`),
-  );
+  expect(w.starts().sort()).toEqual([1, 2, 3, 4].map((n) => `omo --model m1 --session ${sid(n)}`));
   expect(w.wakes()).toHaveLength(4);
   expect(second.lines.map((l) => l.split(" ")[0])).toEqual(["LIVE", "LIVE", "LIVE", "LIVE"]);
   const stored = await w.deps().registry.read("lane-1");

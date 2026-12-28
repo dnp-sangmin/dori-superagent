@@ -6,7 +6,7 @@ import { type Lane, type Registry, sessionOf, statusOf, withStatus } from "./reg
 import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
-import { hcLabels } from "./hc-labels.ts";
+import { otherHolder } from "./hc-labels.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
@@ -140,11 +140,19 @@ export const closeLane = async (
     cleanup.push(r.code === 0 ? "thread marked done" : `thread hook failed: ${r.err.slice(0, 160)}`);
   }
   let ref = sessionOf(lane);
-  // After a restart hc may have given this lane's old id to another lane's terminal.
-  const holder = ref && (await hcLabels(deps.run, ref))["dori.lane"];
-  if (ref && holder !== undefined && holder !== lane.key) {
-    cleanup.push(`pane ${ref.id} is lane ${holder} now: not closed`);
-    ref = undefined;
+  if (ref) {
+    // After a restart hc may have given this lane's old id to another lane, the lead or a role.
+    const taken =
+      ref.id === deps.config.leadPane
+        ? "is the lead's"
+        : await otherHolder(deps.run, ref, lane.key).then(
+            (holder) => holder && `is ${holder} now`,
+            (e: unknown) => `could not be looked at (${e instanceof Error ? e.message : String(e)})`,
+          );
+    if (taken) {
+      cleanup.push(`pane ${ref.id} ${taken}: not closed`);
+      ref = undefined;
+    }
   }
   if (ref) {
     const procs = await laneProcesses(runtimesOf(deps), deps.run, ref);

@@ -2,7 +2,7 @@
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession, leadSpokeSince, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
-import { hcLabels } from "./hc-labels.ts";
+import { otherHolder } from "./hc-labels.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import type { Journal } from "./restore-state.ts";
@@ -45,11 +45,12 @@ const LAUNCHING_MS = 3 * 60_000;
 /** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
 export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
 
-/** `ref` is where the lane was (to open) or is (to wake). */
-export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };
+/** `ref` is where the lane was (to open) or is (to wake). A done lane whose id went to another lane has none. */
+export type Found = { readonly lane: Lane; readonly ref?: SessionRef; readonly session: string };
+export type Placed = Found & { readonly ref: SessionRef };
 export type Plan = {
   readonly toOpen: Found[];
-  readonly toWake: Found[];
+  readonly toWake: Placed[];
   readonly lines: string[];
   readonly failed: boolean;
   /** A terminal names an agent that has no process, and what is in front there cannot be read yet: worth another look. */
@@ -109,38 +110,25 @@ export const planRestore = async (
   const resolveIn = (ref: SessionRef, lane: Lane) =>
     resolveSession(ref, cwdOf(lane), table, { run: deps.run, rts, sessionsDir: config.sessionsDir });
   const toOpen: Found[] = [];
-  const toWake: Found[] = [];
+  const toWake: Placed[] = [];
   /** An agent this boot opened and has not woken yet; false when there is no such step. */
-  const wakeLater = (found: Found): boolean => {
+  const wakeLater = (found: Placed): boolean => {
     const step = journal.of(found.lane.key, found.ref);
     if (!step || step.woken) return false;
     if (dryRun) lines.push(`WOULD_WAKE ${found.lane.key} ${formatRef(found.ref)}`);
     else toWake.push(found);
     return true;
   };
-  const look = async (lane: Lane): Promise<void> => {
-    const status = statusOf(lane);
-    const old = sessionOf(lane);
-    // An old record of the lead is no lane.
-    if (status === "closed" || lane.key === RESERVED_LANE_KEY) return;
-    if (status === "done-claimed" || status === "verified-done") {
-      lines.push(`SKIPPED ${lane.key} is ${status}`);
-      return;
-    }
-    if (!old || AGENT_SESSION_KINDS.has(old.runtime)) {
-      lines.push(`SKIPPED ${lane.key} ${old ? `lives in ${old.runtime}, which keeps its sessions` : "has no session"}`);
-      return;
-    }
-    const session = sessionFor(lane);
+  /** Looks at the terminal the registry names. True when the lane is settled there, whichever way; false to open it. */
+  const settledIn = async (old: SessionRef, lane: Lane, session: string | undefined): Promise<boolean> => {
     // The roles are opened before the lanes, so one of them may have this lane's old id.
-    const labels = await hcLabels(deps.run, old);
-    const reused = labels["dori.role"] !== undefined && labels["dori.lane"] !== lane.key;
+    const reused = (await otherHolder(deps.run, old, lane.key)) !== undefined;
     const { status: agent, error } = reused ? {} : await statusLookup(rts, old);
     // No answer is no word that the lane is gone: herdr, once it is up, brings its agents back by itself.
     if (error && (await installed(deps, old))) {
       unsettled = true;
       fail(`UNREADABLE ${lane.key} ${formatRef(old)}: ${error}`.slice(0, 300));
-      return;
+      return true;
     }
     const hit: SessionHit = reused ? { id: "", via: "none" } : await resolveIn(old, lane);
     if (session && hit.id === session && isBare(old, table, hit.pid)) {
@@ -155,7 +143,7 @@ export const planRestore = async (
       } else if (dryRun)
         lines.push(`WOULD_OPEN ${lane.key} session=${session} in place of the bare omo in ${formatRef(old)}`);
       else toOpen.push({ lane, ref: old, session });
-      return;
+      return true;
     }
     const cmd = table.find((p) => p.pid === hit.pid)?.cmd ?? "";
     const proved = hit.via === "argv" || hit.via === "child-env";
@@ -173,7 +161,7 @@ export const planRestore = async (
         (proved && sessionNamesLane(config.sessionsDir, cwdOf(lane), hit.id, lane.key));
       if (ours) {
         if (!session || !wakeLater({ lane, ref: old, session })) lines.push(`LIVE ${lane.key} ${formatRef(old)}`);
-        return;
+        return true;
       }
       // A runtime that starts afresh gives an old id to a new terminal: the lead's, or another lane's.
       const others = lanes.some(
@@ -185,23 +173,46 @@ export const planRestore = async (
       if (old.id !== config.leadPane && !others) {
         const runs = proved ? `session ${hit.id}, the registry has ${session}` : "an agent nothing ties to this lane";
         fail(`MISMATCH ${lane.key} ${formatRef(old)} runs ${runs}; left alone`);
-        return;
+        return true;
       }
     }
     // In its own terminal but not shown by the runtime yet: a run of this boot was cut off while it started.
     if (session && hit.id === session && hit.pid !== undefined) {
       if (!wakeLater({ lane, ref: old, session }))
         fail(`NOT_SHOWN ${lane.key} runs as pid ${hit.pid} in ${formatRef(old)}, which shows no agent; left alone`);
-      return;
+      return true;
     }
     // Opened by a run that was cut off right after: its shell may be about to start omo, so look again for a while.
     const step = journal.of(lane.key, old);
     if (!reused && step && !step.woken && (await rts.for(old).probe(old)).status !== "gone") unsettled = true;
+    return false;
+  };
+  const look = async (lane: Lane): Promise<void> => {
+    const status = statusOf(lane);
+    const old = sessionOf(lane);
+    // An old record of the lead is no lane.
+    if (status === "closed" || lane.key === RESERVED_LANE_KEY) return;
+    if (status === "done-claimed" || status === "verified-done") {
+      lines.push(`SKIPPED ${lane.key} is ${status}`);
+      return;
+    }
+    if (old && AGENT_SESSION_KINDS.has(old.runtime)) {
+      lines.push(`SKIPPED ${lane.key} lives in ${old.runtime}, which keeps its sessions`);
+      return;
+    }
+    const session = sessionFor(lane);
+    if (!old && !session) {
+      lines.push(`SKIPPED ${lane.key} has no session`);
+      return;
+    }
+    if (old && (await settledIn(old, lane, session))) return;
     // `dori launch` writes the lane down before its agent shows.
     if (deps.clock.now() - Date.parse(lane.openedAt) < LAUNCHING_MS) unsettled = true;
     const elsewhere = runningAs(table, lane, session);
     if (elsewhere)
-      fail(`ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, not in ${formatRef(old)}; left alone`);
+      fail(
+        `ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, ${old ? `not in ${formatRef(old)}` : "in a terminal the registry does not name"}; left alone`,
+      );
     else if (!session)
       fail(
         `NO_SESSION ${lane.key} has no session of its own on record and none in its folder names it; reopen it by hand`,
@@ -211,7 +222,7 @@ export const planRestore = async (
         `WRONG_FOLDER ${lane.key} is recorded in ${cwdOf(lane)}, its session in another folder; correct its cwd in the registry`,
       );
     else if (dryRun) lines.push(`WOULD_OPEN ${lane.key} session=${session}`);
-    else toOpen.push({ lane, ref: old, session });
+    else toOpen.push({ lane, ...(old ? { ref: old } : {}), session });
   };
   for (const lane of lanes.sort((a, b) => a.key.localeCompare(b.key))) {
     try {

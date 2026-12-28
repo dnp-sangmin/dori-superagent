@@ -2,7 +2,7 @@ import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { hcLabels } from "./hc-labels.ts";
 import { statusOf } from "./registry.ts";
-import { CLOSABLE, type Found, installed, isBare, processes } from "./restore-plan.ts";
+import { CLOSABLE, installed, isBare, type Placed, processes } from "./restore-plan.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { resolveSession } from "./session-id.ts";
 
@@ -17,7 +17,7 @@ const EXIT_TRIES = 15;
 export const clearOld = async (
   { run, clock, config, registry }: FlowDeps,
   rts: ChosenRuntimes,
-  { lane, ref: old, session }: Found,
+  { lane, ref: old, session }: Placed,
 ): Promise<void> => {
   const seen = await rts
     .for(old)
