@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Runner } from "../src/run.ts";
-import { type Host, install, status, uninstall } from "../src/service/install.ts";
+import { type Host, install, uninstall } from "../src/service/install.ts";
+import { status } from "../src/service/status.ts";
 import { parseServices } from "../src/service/table.ts";
 import { withState } from "./fakes.ts";
 
@@ -18,6 +19,7 @@ let calls: string[];
 /** Commands that start with one of these fail. */
 let broken: string[];
 let host: Host;
+const base = () => ({ table: join(state.dir, "services.json"), home: state.dir, uid: 501, user: "d", pid: 40 });
 const answer = (out = ""): { code: number; out: string; err: string } => ({ code: 0, out, err: "" });
 
 beforeEach(() => {
@@ -38,7 +40,7 @@ describe("systemd", () => {
       return answer(argv[0] === "loginctl" ? "yes" : argv[2] === "show" ? show(String(argv[3])) : "");
     };
     const clock = { sleep: async () => {} };
-    host = { target: "systemd", home: state.dir, dir: join(state.dir, "units"), uid: 501, user: "d", run, clock };
+    host = { ...base(), target: "systemd", dir: join(state.dir, "units"), run, clock };
   });
   const restarted = () => calls.filter((c) => c.includes("restart"));
 
@@ -99,6 +101,27 @@ describe("systemd", () => {
     expect(readFileSync(join(host.dir, "w.service"), "utf8")).toContain("/bin/theirs");
   });
 
+  test("another home's table on the same machine is left alone, by install, status and uninstall", async () => {
+    await install(table(watch), host);
+    const other: Host = { ...host, table: "/other/home--2/services.json" };
+    await expect(install(table(watch), other)).rejects.toThrow("not written from /other/home--2/services.json");
+    expect(await install(table(weekly), other)).toEqual(["SERVICES 1 changed=2 removed=0"]);
+    expect((await status(table(weekly), other)).lines).toHaveLength(1);
+    expect(await uninstall(other)).toEqual(["SERVICES 0 removed=2"]);
+    expect(readdirSync(host.dir)).toEqual(["w.service"]);
+  });
+
+  test("run from inside a service it would restart or stop, it refuses before any change", async () => {
+    await install(all, host);
+    const inside: Host = { ...host, cgroup: "0::/user.slice/user@501.service/app.slice/w.service" };
+    calls = [];
+    const changed = table({ ...watch, restartSec: 5 }, weekly, every);
+    await expect(install(changed, inside)).rejects.toThrow("this runs inside w,");
+    await expect(uninstall(inside)).rejects.toThrow("this runs inside w,");
+    expect(calls).toEqual([]);
+    expect(await install(table(watch, weekly), inside)).toEqual(["SERVICES 2 changed=0 removed=2"]);
+  });
+
   test("lingering off is said with the line that turns it on", async () => {
     const off: Host = { ...host, run: async (argv) => answer(argv[0] === "loginctl" ? "no" : "") };
     expect((await install(all, off)).at(-1)).toContain("sudo loginctl enable-linger d");
@@ -116,6 +139,8 @@ describe("systemd", () => {
     show = () =>
       "LoadState=loaded\nUnitFileState=enabled\nActiveState=inactive\nSubState=dead\nResult=success\nNRestarts=0";
     expect(await status(table(once), host)).toMatchObject({ ok: true });
+    broken = ["systemctl --user show"];
+    await expect(status(table(once), host)).rejects.toThrow("show once.service: no bus");
   });
 });
 
@@ -124,11 +149,14 @@ describe("launchd", () => {
   let agents: Map<string, number>;
   let lingers: number;
   let printed: string;
+  let processes: string;
   beforeEach(() => {
     agents = new Map();
     lingers = 0;
+    processes = "40 1\n";
     printed = "\tstate = running\n\truns = 2\n\tlast exit code = (never exited)\n";
     const run: Runner = async (argv) => {
+      if (argv[0] === "ps") return answer(processes);
       const [, verb, target = "", file = ""] = argv;
       if (verb !== "print") calls.push(argv.slice(1).join(" ").replaceAll(state.dir, "~"));
       if (broken.some((b) => argv.join(" ").includes(b))) return { code: 5, out: "", err: "Input/output error" };
@@ -147,7 +175,7 @@ describe("launchd", () => {
       return answer(printed);
     };
     const clock = { sleep: async () => {} };
-    host = { target: "launchd", home: state.dir, dir: join(state.dir, "agents"), uid: 501, user: "d", run, clock };
+    host = { ...base(), target: "launchd", dir: join(state.dir, "agents"), run, clock };
   });
 
   test("a second install loads nothing; a changed agent is replaced only once the old one has ended", async () => {
@@ -181,6 +209,18 @@ describe("launchd", () => {
     expect([[...agents.keys()], readdirSync(host.dir)]).toEqual([[], []]);
   });
 
+  test("run from below an agent it would replace, it refuses and leaves the agent loaded", async () => {
+    await install(all, host);
+    calls = [];
+    processes = "   40    30\n   30    20\n   20     1\n   99     1";
+    printed = "\tstate = running\n\tpid = 20\n";
+    const changed = table({ ...watch, restartSec: 5 }, weekly, every);
+    await expect(install(changed, host)).rejects.toThrow("this runs inside w,");
+    expect([calls, [...agents.keys()].sort()]).toEqual([[], ["tick", "w", "weekly"]]);
+    printed = "\tstate = running\n\tpid = 99\n";
+    expect(await install(changed, host)).toEqual(["SERVICES 3 changed=1 removed=0"]);
+  });
+
   test("status reads the agent's state and last exit", async () => {
     expect((await status(table(watch), host)).lines).toEqual(["DOWN w not installed"]);
     await install(table(watch, weekly), host);
@@ -191,5 +231,7 @@ describe("launchd", () => {
     ]);
     printed = "\tstate = not running\n\truns = 4\n\tlast exit code = 78\n";
     expect((await status(table(weekly), host)).ok).toBe(false);
+    broken = ["print"];
+    await expect(status(table(weekly), host)).rejects.toThrow("launchctl print weekly: Input/output error");
   });
 });

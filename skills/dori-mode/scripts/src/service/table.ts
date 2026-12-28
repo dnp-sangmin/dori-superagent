@@ -26,6 +26,8 @@ export type Service = {
   readonly restartSec?: number;
   readonly nice?: number;
   readonly lowIo?: boolean;
+  /** The program can replace itself with a new process, as herdr does in an update: the service lives while any of its processes does. */
+  readonly handsOver?: boolean;
   /** Processes it started stay when it ends. */
   readonly keepChildren?: boolean;
   /** launchd only: `Interactive` for a program a person waits on, and `Aqua` for one that needs the desktop. */
@@ -67,6 +69,8 @@ const oneOf = (when: Record<string, unknown>): boolean => {
   );
 };
 
+const envEntry = (k: string, v: unknown): boolean => /^[A-Za-z_]\w*$/.test(k) && (v === "" || text(v));
+
 const FIELDS: Readonly<Record<string, (v: unknown) => boolean>> = {
   // The name becomes a file name and a unit name, so it holds nothing either would read as more than a name.
   name: (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(v),
@@ -75,16 +79,25 @@ const FIELDS: Readonly<Record<string, (v: unknown) => boolean>> = {
   alsoAtLogin: flag,
   only: (v) => v === "darwin" || v === "linux",
   cwd: place,
-  env: (v) => isRecord(v) && Object.entries(v).every(([k, x]) => /^[A-Za-z_]\w*$/.test(k) && (x === "" || text(x))),
+  env: (v) => isRecord(v) && Object.entries(v).every(([k, x]) => envEntry(k, x)),
   out: place,
   err: place,
   restartSec: whole,
   nice: (v) => Number.isSafeInteger(v) && (v as number) >= -20 && (v as number) <= 19,
   lowIo: flag,
   keepChildren: flag,
+  handsOver: flag,
   processType: (v) => ["Background", "Standard", "Adaptive", "Interactive"].includes(v as string),
-  session: (v) => ["Aqua", "Background", "LoginWindow", "StandardIO"].includes(v as string),
+  session: (v) => v === "Aqua",
 };
+
+/** `env` and `run` can hold a token, so what they hold is never printed. */
+function wrong(key: string, v: unknown): string {
+  if (key === "run") return '"run" must be a list of texts, the first an absolute or ~/ path';
+  if (key !== "env") return `"${key}" cannot be ${JSON.stringify(v)}`;
+  const names = isRecord(v) ? Object.keys(v).filter((k) => !envEntry(k, v[k])) : [];
+  return `"env" must map names to one-line texts${names.length > 0 ? `; not so: ${names.join(", ")}` : ""}`;
+}
 
 /** Reads the table. A wrong or misspelt entry stops here with its name: a service left out quietly is found by its absence. */
 export function parseServices(value: unknown): Service[] {
@@ -98,7 +111,7 @@ export function parseServices(value: unknown): Service[] {
     for (const [key, v] of Object.entries(entry)) {
       const ok = FIELDS[key];
       if (!ok) throw new ServiceError(`${where}: unknown setting "${key}"`);
-      if (!ok(v)) throw new ServiceError(`${where}: "${key}" cannot be ${JSON.stringify(v)}`);
+      if (!ok(v)) throw new ServiceError(`${where}: ${wrong(key, v)}`);
     }
     const service = entry as unknown as Service;
     if (typeof service.when === "object" && "at" in service.when) service.when.at.forEach(parseClock);
@@ -128,5 +141,9 @@ export function withHome(s: Service, dir: string): Service {
 export const servicesFor = (all: readonly Service[], platform: "darwin" | "linux", dir: string): Service[] =>
   all.filter((s) => s.only === undefined || s.only === platform).map((s) => withHome(s, dir));
 
-/** First line of every file `dori service` writes: only such a file is replaced or removed. */
-export const MARK = "written by dori service; change services.json and run dori service install";
+/**
+ * The line that says which table a file belongs to: only that table's install replaces or removes it, so two Dori homes
+ * on one machine leave each other alone. A property list is XML, whose comments may not hold a double dash.
+ */
+export const markOf = (table: string): string =>
+  `written by dori service from ${table.replaceAll("--", "-%2D")}; change that file and run dori service install`;

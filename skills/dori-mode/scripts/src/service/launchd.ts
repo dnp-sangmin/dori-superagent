@@ -1,4 +1,4 @@
-import { MARK, parseClock, type Service, ServiceError } from "./table.ts";
+import { markOf, parseClock, type Service, ServiceError } from "./table.ts";
 
 type Plist = string | number | boolean | readonly Plist[] | { readonly [key: string]: Plist };
 
@@ -54,11 +54,11 @@ function checkZone(s: Service, zone: string | undefined): void {
     );
 }
 
-export function launchdFiles(s: Service, zone?: string): Record<string, string> {
+export function launchdFiles(s: Service, table: string, zone?: string): Record<string, string> {
   checkZone(s, zone);
   return {
     [`${s.name}.plist`]: `<?xml version="1.0" encoding="UTF-8"?>
-<!-- ${MARK} -->
+<!-- ${markOf(table)} -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 ${xml(launchdAgent(s))}

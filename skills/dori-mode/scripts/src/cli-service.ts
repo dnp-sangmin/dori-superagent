@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { type Command, die } from "./cli-context.ts";
 import { configPath } from "./config.ts";
 import { realClock, run } from "./run.ts";
-import { type Host, install, render, status, type Target, uninstall, writeFiles } from "./service/install.ts";
+import { type Host, install, render, type Target, uninstall, writeFiles } from "./service/install.ts";
+import { status } from "./service/status.ts";
 import { parseServices, type Service, ServiceError } from "./service/table.ts";
 
 /** Beside config.json, so DORI_CONFIG moves both. */
@@ -37,6 +38,14 @@ const machineZone = (): string | undefined => {
   }
 };
 
+const ownCgroup = (): string | undefined => {
+  try {
+    return readFileSync("/proc/self/cgroup", "utf8").trim();
+  } catch {
+    return undefined;
+  }
+};
+
 const thisHost = (): Host => {
   const target: Target | undefined = { darwin: "launchd" as const, linux: "systemd" as const }[
     process.platform as string
@@ -47,11 +56,14 @@ const thisHost = (): Host => {
   const units = join(process.env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "systemd", "user");
   return {
     target,
+    table: tablePath(),
     home,
     dir: target === "launchd" ? join(home, "Library", "LaunchAgents") : units,
     uid,
     user: username,
     zone: machineZone(),
+    pid: process.pid,
+    cgroup: ownCgroup(),
     run,
     clock: realClock,
   };
@@ -63,12 +75,8 @@ export const service: Command = async ({ key: action, opt, need }) => {
     if (action === "render") {
       const target = need("target");
       if (target !== "launchd" && target !== "systemd") return die("--target must be launchd or systemd");
-      const files = render(
-        readTable(),
-        target,
-        opt("home") ?? homedir(),
-        process.platform === "darwin" ? machineZone() : undefined,
-      );
+      const zone = process.platform === "darwin" ? machineZone() : undefined;
+      const files = render(readTable(), { target, home: opt("home") ?? homedir(), table: tablePath(), zone });
       writeFiles(need("out"), files);
       print(Object.keys(files).sort());
     } else if (action === "install") print(await install(readTable(), thisHost()));

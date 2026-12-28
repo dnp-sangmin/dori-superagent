@@ -1,4 +1,4 @@
-import { type Clock, dayName, MARK, parseClock, type Service } from "./table.ts";
+import { type Clock, dayName, markOf, parseClock, type Service } from "./table.ts";
 
 /** systemd reads `%` as a specifier everywhere, and `$` as a variable in a command line. */
 const quote = (s: string): string => `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
@@ -17,8 +17,8 @@ const calendar = (c: Clock, zone: string | undefined): string =>
 const log = (key: string, file: string | undefined): string[] =>
   file === undefined ? [] : [`${key}=${file === "/dev/null" ? "null" : `append:${path(file)}`}`];
 
-const unit = (sections: Readonly<Record<string, readonly string[]>>): string =>
-  `# ${MARK}\n${Object.entries(sections)
+const unit = (table: string, sections: Readonly<Record<string, readonly string[]>>): string =>
+  `# ${markOf(table)}\n${Object.entries(sections)
     .filter(([, lines]) => lines.length > 0)
     .map(([name, lines]) => `\n[${name}]\n${lines.join("\n")}\n`)
     .join("")}`;
@@ -28,11 +28,11 @@ export const starter = (s: Service): string =>
   typeof s.when === "string" ? `${s.name}.service` : `${s.name}.${"queue" in s.when ? "path" : "timer"}`;
 
 /** The systemd user units of one service, by file name. */
-export function systemdFiles(s: Service): Record<string, string> {
+export function systemdFiles(s: Service, table: string): Record<string, string> {
   const { when } = s;
   const job = typeof when === "object";
   const description = `Description=Dori service ${s.name}`;
-  const service = unit({
+  const service = unit(table, {
     // launchd never gives up on a service it keeps alive, and neither does this: one that gave up during a network cut
     // would stay down. `dori service status` shows how often it was started again.
     Unit: [description, "StartLimitIntervalSec=0"],
@@ -46,6 +46,7 @@ export function systemdFiles(s: Service): Record<string, string> {
         : []),
       // By default one process over the memory limit ends the whole unit, its neighbours included.
       "OOMPolicy=continue",
+      ...(s.handsOver ? ["ExitType=cgroup"] : []),
       ...(s.keepChildren ? ["KillMode=process"] : []),
       ...(s.cwd === undefined ? [] : [`WorkingDirectory=${path(s.cwd)}`]),
       ...Object.entries(s.env ?? {}).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`),
@@ -61,7 +62,7 @@ export function systemdFiles(s: Service): Record<string, string> {
   if ("queue" in when)
     return {
       ...files,
-      [starter(s)]: unit({
+      [starter(s)]: unit(table, {
         Unit: [description],
         Path: [...when.queue.map((dir) => `DirectoryNotEmpty=${path(dir)}`), "MakeDirectory=yes"],
         Install: ["WantedBy=paths.target"],
@@ -69,7 +70,7 @@ export function systemdFiles(s: Service): Record<string, string> {
     };
   return {
     ...files,
-    [starter(s)]: unit({
+    [starter(s)]: unit(table, {
       Unit: [description],
       Timer:
         "every" in when

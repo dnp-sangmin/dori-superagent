@@ -12,11 +12,13 @@ import { dirname, join } from "node:path";
 import type { Clock, Runner } from "../run.ts";
 import { launchdFiles } from "./launchd.ts";
 import { starter, systemdFiles } from "./systemd.ts";
-import { MARK, type Service, ServiceError, servicesFor } from "./table.ts";
+import { markOf, type Service, ServiceError, servicesFor } from "./table.ts";
 
 export type Target = "launchd" | "systemd";
 export type Host = {
   readonly target: Target;
+  /** The path of the table these services come from. */
+  readonly table: string;
   readonly home: string;
   /** Where the user's launchd agents or systemd units live. */
   readonly dir: string;
@@ -24,20 +26,21 @@ export type Host = {
   readonly user: string;
   /** The machine's time zone, when it is known. */
   readonly zone?: string | undefined;
+  /** This process: its id, and on Linux the control group it runs in. */
+  readonly pid: number;
+  readonly cgroup?: string | undefined;
   readonly run: Runner;
   readonly clock: Pick<Clock, "sleep">;
 };
 
 export const render = (
-  table: readonly Service[],
-  target: Target,
-  home: string,
-  zone?: string,
+  services: readonly Service[],
+  { target, home, table, zone }: Pick<Host, "target" | "home" | "table" | "zone">,
 ): Record<string, string> =>
   Object.assign(
     {},
-    ...servicesFor(table, target === "launchd" ? "darwin" : "linux", home).map((s) =>
-      target === "launchd" ? launchdFiles(s, zone) : systemdFiles(s),
+    ...servicesFor(services, target === "launchd" ? "darwin" : "linux", home).map((s) =>
+      target === "launchd" ? launchdFiles(s, table, zone) : systemdFiles(s, table),
     ),
   );
 
@@ -53,16 +56,17 @@ export function writeFiles(dir: string, files: Readonly<Record<string, string>>)
 
 /** Anything with this name, a link to nowhere included. */
 const present = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-const marked = (path: string): boolean =>
+/** Written from this host's table; one from another table is as much someone else's as a file made by hand. */
+const ours = (h: Host, path: string): boolean =>
   lstatSync(path, { throwIfNoEntry: false })?.isFile() === true &&
-  readFileSync(path, "utf8").split("\n", 3).join("\n").includes(MARK);
-const SUFFIX: Readonly<Record<Target, RegExp>> = { launchd: /\.plist$/, systemd: /\.(service|timer|path)$/ };
+  readFileSync(path, "utf8").split("\n", 3).join("\n").includes(markOf(h.table));
+export const SUFFIX: Readonly<Record<Target, RegExp>> = { launchd: /\.plist$/, systemd: /\.(service|timer|path)$/ };
 
-/** The files here that `dori service` wrote. */
-const written = (h: Host): string[] =>
+/** The files here that this table's install wrote. */
+export const written = (h: Host): string[] =>
   existsSync(h.dir)
     ? readdirSync(h.dir)
-        .filter((f) => SUFFIX[h.target].test(f) && marked(join(h.dir, f)))
+        .filter((f) => SUFFIX[h.target].test(f) && ours(h, join(h.dir, f)))
         .sort()
     : [];
 
@@ -70,8 +74,8 @@ const written = (h: Host): string[] =>
  * Files written but not yet taken over by the supervisor. An install that failed in between leaves the list, so the
  * next one finishes the job instead of reading the new files as nothing to do.
  */
-const pendingFile = (h: Host): string => join(h.dir, ".dori-service.pending");
-const pending = (h: Host): string[] =>
+const pendingFile = (h: Host): string => join(h.dir, `.dori-service.${Bun.hash(h.table).toString(16)}.pending`);
+export const pending = (h: Host): string[] =>
   existsSync(pendingFile(h)) ? readFileSync(pendingFile(h), "utf8").split("\n").filter(Boolean) : [];
 
 async function must(h: Host, argv: readonly string[]): Promise<void> {
@@ -105,21 +109,45 @@ async function remove(h: Host, files: readonly string[]): Promise<void> {
   if (h.target === "systemd" && files.length > 0) await must(h, ["systemctl", "--user", "daemon-reload"]);
 }
 
+/**
+ * Restarting a service ends what runs inside it. An agent works in a pane of the herdr it may be about to restart, and
+ * its install would die half way, with launchd holding no herdr at all.
+ */
+async function refuseFromInside(h: Host, names: readonly string[]): Promise<void> {
+  let inside: string | undefined;
+  if (h.target === "systemd") inside = names.find((n) => h.cgroup?.split("/").includes(`${n}.service`));
+  else {
+    const rows = (await h.run(["ps", "-A", "-o", "pid=,ppid="])).out.split("\n").map((l) => l.trim().split(/\s+/));
+    const parent = new Map(rows.map(([pid, ppid]) => [Number(pid), Number(ppid)]));
+    const above = new Set<number>();
+    for (let pid = h.pid; pid > 1 && !above.has(pid); pid = parent.get(pid) ?? 0) above.add(pid);
+    for (const n of names) {
+      const pid = Number(/^\tpid = (\d+)$/m.exec((await h.run(["launchctl", "print", agent(h, n)])).out)?.[1]);
+      if (above.has(pid)) inside ??= n;
+    }
+  }
+  if (inside !== undefined)
+    throw new ServiceError(
+      `this runs inside ${inside}, which it would restart or stop, ending itself half way; nothing was changed. Run it from a shell outside ${inside}.`,
+    );
+}
+
 /** Makes this machine run exactly the table's services. Running it again changes nothing and starts nothing twice. */
-export async function install(table: readonly Service[], h: Host): Promise<string[]> {
-  const services = servicesFor(table, h.target === "launchd" ? "darwin" : "linux", h.home);
-  const files = render(table, h.target, h.home, h.zone);
+export async function install(all: readonly Service[], h: Host): Promise<string[]> {
+  const services = servicesFor(all, h.target === "launchd" ? "darwin" : "linux", h.home);
+  const files = render(all, h);
   const names = Object.keys(files);
   const at = (f: string): string => join(h.dir, f);
-  const foreign = names.filter((f) => present(at(f)) && !marked(at(f)));
+  const foreign = names.filter((f) => present(at(f)) && !ours(h, at(f)));
   if (foreign.length > 0)
     throw new ServiceError(
-      `not written by dori service, so nothing was changed: ${foreign.map(at).join(", ")}. Move it aside or rename the service.`,
+      `not written from ${h.table}, so nothing was changed: ${foreign.map(at).join(", ")}. Move it aside or rename the service.`,
     );
   const before = new Map(names.filter((f) => present(at(f))).map((f) => [f, readFileSync(at(f), "utf8")]));
   const changed = names.filter((f) => before.get(f) !== files[f]);
   const gone = written(h).filter((f) => !names.includes(f));
   const fresh = [...new Set([...changed, ...pending(h).filter((f) => names.includes(f))])];
+  await refuseFromInside(h, [...new Set([...fresh, ...gone].map((f) => f.replace(SUFFIX[h.target], "")))]);
   // Neither system makes the folder of a log file; without it the service does not start.
   for (const file of services.flatMap((s) => [s.out, s.err])) if (file) mkdirSync(dirname(file), { recursive: true });
   mkdirSync(h.dir, { recursive: true });
@@ -156,7 +184,7 @@ export async function install(table: readonly Service[], h: Host): Promise<strin
 }
 
 /** Without lingering, systemd ends a user's services at the last logout and starts none at boot. */
-async function lingerWarning(h: Host): Promise<string[]> {
+export async function lingerWarning(h: Host): Promise<string[]> {
   if (h.target !== "systemd") return [];
   const r = await h.run(["loginctl", "show-user", h.user, "--property=Linger", "--value"]);
   return r.out === "yes"
@@ -168,61 +196,8 @@ async function lingerWarning(h: Host): Promise<string[]> {
 
 export async function uninstall(h: Host): Promise<string[]> {
   const files = written(h);
+  await refuseFromInside(h, [...new Set(files.map((f) => f.replace(SUFFIX[h.target], "")))]);
   await remove(h, files);
   rmSync(pendingFile(h), { force: true });
   return [`SERVICES 0 removed=${files.length}`];
-}
-
-type State = { readonly up: boolean; readonly text: string };
-
-async function systemdState(h: Host, s: Service): Promise<State> {
-  const read = async (unit: string): Promise<Record<string, string>> => {
-    const keys = "ActiveState,SubState,Result,ExecMainStatus,NRestarts,NextElapseUSecRealtime,LoadState,UnitFileState";
-    const r = await h.run(["systemctl", "--user", "show", unit, `--property=${keys}`]);
-    return Object.fromEntries(r.out.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-  };
-  const main = await read(`${s.name}.service`);
-  const first = starter(s) === `${s.name}.service` ? main : await read(starter(s));
-  const known =
-    main["LoadState"] === "loaded" && first["LoadState"] === "loaded" && first["UnitFileState"] === "enabled";
-  const ended = s.when === "login" && main["ActiveState"] === "inactive" && main["Result"] === "success";
-  return {
-    up: known && (first["ActiveState"] === "active" || ended) && main["ActiveState"] !== "failed",
-    text: !known
-      ? "not installed"
-      : `${first["ActiveState"]}/${first["SubState"]} result=${main["Result"]} exit=${main["ExecMainStatus"]} restarts=${main["NRestarts"]}${first["NextElapseUSecRealtime"] ? ` next="${first["NextElapseUSecRealtime"]}"` : ""}`,
-  };
-}
-
-async function launchdState(h: Host, s: Service): Promise<State> {
-  const r = await h.run(["launchctl", "print", `gui/${h.uid}/${s.name}`]);
-  if (r.code !== 0) return { up: false, text: "not installed" };
-  const field = (name: string): string => new RegExp(`^\\t${name} = (.+)$`, "m").exec(r.out)?.[1] ?? "-";
-  const exit = field("last exit code");
-  return {
-    up: s.when === "always" ? field("state") === "running" : /^(?:0|-|\(never exited\))$/.test(exit),
-    text: `${field("state")} exit=${exit} runs=${field("runs")}`,
-  };
-}
-
-/** One line for each service of the table, then the files here that no longer belong to one. */
-export async function status(table: readonly Service[], h: Host): Promise<{ ok: boolean; lines: string[] }> {
-  const services = servicesFor(table, h.target === "launchd" ? "darwin" : "linux", h.home);
-  const lines: string[] = [];
-  let ok = true;
-  for (const s of services) {
-    const state = h.target === "systemd" ? await systemdState(h, s) : await launchdState(h, s);
-    ok &&= state.up;
-    lines.push(`${state.up ? "UP" : "DOWN"} ${s.name} ${state.text}`);
-  }
-  const wanted = Object.keys(render(table, h.target, h.home, h.zone));
-  for (const f of written(h).filter((x) => !wanted.includes(x))) {
-    ok = false;
-    lines.push(`LEFT ${f}: not in the table; dori service install removes it`);
-  }
-  if (pending(h).length > 0) {
-    ok = false;
-    lines.push("UNFINISHED: the last dori service install failed part way; run it again");
-  }
-  return { ok, lines: [...lines, ...(await lingerWarning(h))] };
 }
