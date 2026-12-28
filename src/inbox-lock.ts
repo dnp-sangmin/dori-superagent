@@ -1,6 +1,5 @@
 import { linkSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { processStart } from "./process-start.ts";
 import { INBOX_LOCK_STALE_MS } from "./store-types.ts";
 
 const readOrUndefined = (path: string): string | undefined => {
@@ -20,13 +19,9 @@ const pidAlive = (pid: number): boolean => {
   }
 };
 
-// Read once: on macOS it runs ps, and a process takes many locks.
-let own: string | null | undefined;
-const ownStart = (): string | null => (own ??= processStart(process.pid)?.id ?? null);
-
 /** An unreadable lock (a holder that died between create and write) is judged by the file's age. */
 function lockStale(path: string, content: string, now: number, staleMs: number): boolean {
-  let lock: { pid?: unknown; host?: unknown; at?: unknown; started?: unknown } = {};
+  let lock: { pid?: unknown; host?: unknown; at?: unknown } = {};
   try {
     lock = JSON.parse(content) as typeof lock;
   } catch {
@@ -34,13 +29,7 @@ function lockStale(path: string, content: string, now: number, staleMs: number):
   }
   // On this host the pid decides: a live holder keeps its lock however long an operation takes, or a second holder
   // would act on state the first is still changing. The age rule is only for locks from another host or locks that can't be read.
-  // After a reboot another program often has the holder's pid: it started at another time. A lock from an older version
-  // does not say when its holder did.
-  if (lock.host === hostname() && typeof lock.pid === "number") {
-    if (!pidAlive(lock.pid)) return true;
-    const now = typeof lock.started === "string" ? processStart(lock.pid) : undefined;
-    return now !== undefined && now.id !== lock.started;
-  }
+  if (lock.host === hostname() && typeof lock.pid === "number") return !pidAlive(lock.pid);
   const at =
     typeof lock.at === "number"
       ? lock.at
@@ -56,7 +45,7 @@ function lockStale(path: string, content: string, now: number, staleMs: number):
 
 /** Creates an exclusive lock and returns its release, or undefined while another live holder has it. */
 export function takeLock(path: string, now: number, staleMs: number): (() => void) | undefined {
-  const mine = JSON.stringify({ pid: process.pid, host: hostname(), at: now, started: ownStart() });
+  const mine = JSON.stringify({ pid: process.pid, host: hostname(), at: now });
   for (let tries = 0; tries < 2; tries++) {
     try {
       writeFileSync(path, mine, { flag: "wx" });

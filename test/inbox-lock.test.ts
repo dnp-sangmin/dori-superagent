@@ -4,7 +4,6 @@ import { hostname } from "node:os";
 import { main } from "../src/cli.ts";
 import { dutyTick } from "../src/duty.ts";
 import { flushInbox, send } from "../src/inbox.ts";
-import { processStart } from "../src/process-start.ts";
 import { INBOX_LOCK_STALE_MS } from "../src/store-types.ts";
 import { setup } from "./inbox-setup.ts";
 import { href } from "./fake.ts";
@@ -62,16 +61,6 @@ describe("one flush per pane (#108 3)", () => {
       expect(existsSync(lockPath(s))).toBe(false);
     }
     expect(s.pane.received).toEqual(["m1", "m2"]);
-  });
-
-  test("a lock whose pid is another program's by now is taken over; the holder's own is not", async () => {
-    const s = setup();
-    const lock = { pid: process.pid, host: hostname(), at: s.w.clock };
-    s.d.store.enqueue(href("w1:p2"), { at: s.w.clock, from: "cli", text: "after the reboot" });
-    writeFileSync(lockPath(s), JSON.stringify({ ...lock, started: processStart(process.pid)?.id }));
-    expect(await flushInbox(s.d, href("w1:p2"))).toBe("queued");
-    writeFileSync(lockPath(s), JSON.stringify({ ...lock, started: "an earlier boot:1" }));
-    expect(await flushInbox(s.d, href("w1:p2"))).toBe("delivered");
   });
 
   test("a fresh lock on another host, or a live pid on this host however old its lock, is not taken over", async () => {
