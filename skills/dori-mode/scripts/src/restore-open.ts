@@ -1,10 +1,10 @@
 import { resolve } from "node:path";
 
-import { formatRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
+import { type CreateSpec, formatRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
 import { configPath, fill } from "./config.ts";
 import { type FlowDeps, openedFor } from "./done-flow.ts";
 import { quoteForPane } from "./launch-footer.ts";
-import { type Lane, sessionFields, statusOf } from "./registry.ts";
+import { type Lane, sessionFields, sessionOf, statusOf } from "./registry.ts";
 import { CLOSABLE, type Found, installed, isBare, processes, runningAs } from "./restore-plan.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { resolveSession } from "./session-id.ts";
@@ -79,6 +79,35 @@ const untilFree = async ({ run, clock }: FlowDeps, { lane, session }: Found): Pr
   }
 };
 
+/**
+ * A new terminal whose id no other lane's record names, nor the config as the lead's. hc counts from the start again after a
+ * restart, so the first ids it gives are those of lanes that are paused, done or not opened yet: with one of them this lane
+ * would get what is sent to that lane, and be closed with it. The terminals that got such an id are held until one is free.
+ */
+const createFree = async (
+  { registry, config }: FlowDeps,
+  runtime: SessionRuntime,
+  spec: CreateSpec & { readonly name: string },
+): Promise<SessionRef> => {
+  const { lanes } = await registry.scan();
+  const others = lanes
+    .filter((l) => l.key !== spec.name && statusOf(l) !== "closed")
+    .flatMap((l) => sessionOf(l) ?? []);
+  const named = new Set(others.map(formatRef));
+  const held: SessionRef[] = [];
+  try {
+    for (;;) {
+      const ref = await runtime.create(spec);
+      if (!named.has(formatRef(ref)) && ref.id !== config.leadPane) return ref;
+      held.push(ref);
+      if (held.length > named.size + 1)
+        throw new Error(`every new terminal gets an id that is taken, last ${formatRef(ref)}`);
+    }
+  } finally {
+    for (const ref of held) await runtime.close(ref, "container");
+  }
+};
+
 /** Opens the lane's session in a new terminal with the lane's own command, and writes that down before the agent starts. */
 export const openLane = async (
   deps: FlowDeps & { readonly launchEnv?: () => Record<string, string> },
@@ -92,7 +121,7 @@ export const openLane = async (
     DORI_STATE_DIR: resolve(config.stateDir),
   };
   const spec = { name: key, role: "lane", container: "tab", cwd, env, model } as const;
-  const ref = await runtime.create(config.laneWorkspace ? { ...spec, group: config.laneWorkspace } : spec);
+  const ref = await createFree(deps, runtime, config.laneWorkspace ? { ...spec, group: config.laneWorkspace } : spec);
   try {
     // hc may have given the new terminal the very id the lane had before the restart: then there is no old one.
     if (formatRef(ref) !== formatRef(found.ref)) await clearOld(deps, found);

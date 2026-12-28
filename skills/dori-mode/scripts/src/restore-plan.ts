@@ -2,10 +2,10 @@
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import { type FlowDeps, openedFor } from "./done-flow.ts";
 import { laneSession, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
+import { launchStatus } from "./launch-finished.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
 import { type ChosenRuntimes, type Runner, runtimesOf } from "./run.ts";
 import { AGENT, descendants, type Proc, procTable, resolveSession } from "./session-id.ts";
-import { statusLookup } from "./sessions.ts";
 
 /** This user's processes. An empty answer is a failed one: it would read as "nothing runs", and every session as free. */
 export const processes = async (run: Runner): Promise<Proc[]> => {
@@ -43,6 +43,13 @@ export const installed = async (run: Runner, ref: SessionRef): Promise<boolean> 
 export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | undefined): boolean =>
   ref.runtime === "herdr" &&
   /(?:^|\/)omo --session .+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
+
+const NO_AGENT: ReadonlySet<string> = new Set(["gone", "shell", "unknown"]);
+/** The status of the agent a terminal shows, as `dori launch` reads it: from the screen for one that reports none. */
+export const agentIn = async (rts: ChosenRuntimes, ref: SessionRef): Promise<{ status?: string; error?: string }> => {
+  const { status, ...rest } = await launchStatus(rts, ref);
+  return status === undefined || NO_AGENT.has(status) ? rest : { ...rest, status };
+};
 
 /** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
 export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
@@ -89,7 +96,7 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
     // A terminal dori opened for a lane has its key as label, so one without it is someone else's with the old id. An
     // adopted lane's has whatever label it had.
     if (ref.runtime === "hc" && lane.model !== undefined && (await openedFor(run, ref)) !== lane.key) return "none";
-    const { status, error } = await statusLookup(rts, ref);
+    const { status, error } = await agentIn(rts, ref);
     // No answer is no word that the lane is gone: herdr, once it is up, brings its agents back by itself.
     if (error) return (await installed(run, ref)) ? { doubt: error, passing: true } : "none";
     const hit = await resolveSession(ref, cwdOf(lane), table, { run, rts, sessionsDir: config.sessionsDir });

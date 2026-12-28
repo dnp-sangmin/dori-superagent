@@ -10,9 +10,8 @@ import type { FlowDeps } from "./done-flow.ts";
 import { LockHeldError, underLock } from "./heavy-lock.ts";
 import { statusOf } from "./registry.ts";
 import { openLane } from "./restore-open.ts";
-import { type Found, planRestore, type RestoreOptions } from "./restore-plan.ts";
+import { agentIn, type Found, planRestore, type RestoreOptions } from "./restore-plan.ts";
 import { runtimesOf } from "./run.ts";
-import { statusLookup } from "./sessions.ts";
 
 /** Lanes opened together: twenty agents starting at once kept every one of them from answering for minutes. */
 const BATCH = 3;
@@ -81,8 +80,9 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
         lines.push(`LEFT ${key}: was closed meanwhile`);
       } else if (problem) lines.push(`LEFT ${key}: ${problem}`);
       else {
-        opened.push(key);
-        lines.push(`OPENED ${key} ${formatRef(ref)}`);
+        const paused = now && statusOf(now) === "paused";
+        if (!paused) opened.push(key);
+        lines.push(`OPENED ${key} ${formatRef(ref)}${paused ? ", still paused: dori resume ends that" : ""}`);
       }
     } catch (e) {
       lines.push(`LEFT ${key}: ${reasonOf(e)}`.slice(0, 300));
@@ -101,7 +101,7 @@ const notUp = async (deps: RestoreDeps, ref: SessionRef): Promise<string | undef
   const runtime = runtimesOf(deps).for(ref);
   const seconds = Math.max(FIRST_CHECK_SECONDS, deps.config.startupWaitSeconds);
   for (let waited = 0; waited < seconds * 1_000; waited += POLL_MS) {
-    const { status } = await statusLookup(runtimesOf(deps), ref);
+    const { status } = await agentIn(runtimesOf(deps), ref);
     if (status === "blocked" || status === "error")
       return `is open in ${formatRef(ref)} and ${status}; look at its screen`;
     if (status === "idle" || status === "working" || status === "done") return undefined;

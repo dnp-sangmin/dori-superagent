@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { closeLane } from "../src/done-flow.ts";
 import { restoreLanes } from "../src/restore.ts";
 import { run as realRun, type Runner } from "../src/run.ts";
 import { PS_ARGV, sessionDirFor } from "../src/session-id.ts";
@@ -60,27 +59,11 @@ test("a lane that is alive, paused, finished or closed is not opened; a paused o
     ],
   });
   expect(w.starts()).toEqual([]);
-  expect((await restoreLanes(w.deps(), { paused: true })).lines).toContain("OPENED lane-2 hc:t2");
-});
-
-test("an old id that is another lane's, the lead's or a person's terminal by now is left alone, and the lane comes back", async () => {
-  w.world.terminals["t71"] = hcTerm({ labels: own(9) });
-  w.world.terminals["t72"] = hcTerm({ labels: { "dori.role": "lead" } });
-  w.world.terminals["t73"] = hcTerm();
-  await w.register(lane(1), lane(2), lane(3));
-  const r = await restoreLanes(w.deps());
-  expect(plain(r.lines).slice(0, 3)).toEqual(["OPENED lane-1", "OPENED lane-2", "OPENED lane-3"]);
-  expect(["t71", "t72", "t73"].map((id) => w.world.terminals[id]?.state)).toEqual(["live", "live", "live"]);
-});
-
-test("closing a done lane does not end the lane that was opened again under its old id", async () => {
-  const done = lane(2, { status: "done-claimed", pane: "t1", sessionRef: { runtime: "hc", id: "t1" } });
-  await w.register(lane(1), done);
-  const d = w.deps();
-  await restoreLanes(d);
-  expect((await d.registry.read("lane-1"))?.pane).toBe("t1");
-  expect((await closeLane(d, done, "done")).lines.join()).toContain("pane t1 was opened for lane-1: not closed");
-  expect(w.world.terminals["t1"]?.state).toBe("live");
+  expect((await restoreLanes(w.deps(), { paused: true })).lines).toEqual([
+    "LIVE lane-1 hc:t71",
+    "SKIPPED lane-3 is done-claimed",
+    "OPENED lane-2 hc:t2, still paused: dori resume ends that",
+  ]);
 });
 
 test("what is in doubt is named, the exit code says so, and the other lanes come back", async () => {

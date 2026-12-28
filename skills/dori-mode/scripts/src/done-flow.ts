@@ -115,14 +115,17 @@ export const unpushedWork = async (deps: FlowDeps, lane: Lane): Promise<string[]
 /** hc's exit code for a terminal it does not have, and the one of a machine without hc. */
 const NO_TERMINAL: ReadonlySet<number> = new Set([3, 127]);
 
-/** The lane or role dori opened an hc terminal for, by its label: hc gives old ids out again after a restart. */
+/**
+ * The lane or role dori opened an hc terminal for, by its label, "" for one dori did not open, undefined for none: hc gives
+ * old ids out again after a restart.
+ */
 export const openedFor = async (run: Runner, ref: SessionRef): Promise<string | undefined> => {
   if (ref.runtime !== "hc") return undefined;
   const got = await run(["hc", "--json", "get", ref.id]);
   if (NO_TERMINAL.has(got.code)) return undefined;
   if (got.code !== 0) throw new Error(`hc cannot say whose ${ref.id} is: ${(got.err || got.out).trim()}`.slice(0, 200));
   const { labels = {} } = JSON.parse(got.out) as { labels?: Record<string, string> };
-  return labels["dori.lane"] ?? labels["dori.role"];
+  return labels["dori.lane"] ?? labels["dori.role"] ?? "";
 };
 
 export const closeLane = async (
@@ -152,10 +155,10 @@ export const closeLane = async (
     cleanup.push(r.code === 0 ? "thread marked done" : `thread hook failed: ${r.err.slice(0, 160)}`);
   }
   let ref = sessionOf(lane);
-  // A lane dori launched has its key as label. After a restart its old id can be another lane's, opened again since.
+  // A lane dori launched has its key as label. After a restart its old id can be a role's or a person's terminal.
   const owner = ref && lane.model !== undefined ? await openedFor(deps.run, ref).catch(() => undefined) : undefined;
   if (ref && owner !== undefined && owner !== lane.key) {
-    cleanup.push(`pane ${ref.id} was opened for ${owner}: not closed`);
+    cleanup.push(`pane ${ref.id} is ${owner || "a terminal dori did not open"} now: not closed`);
     ref = undefined;
   }
   if (ref) {
