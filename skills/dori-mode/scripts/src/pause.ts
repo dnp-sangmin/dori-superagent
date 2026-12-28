@@ -1,7 +1,8 @@
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
 import { AGENT_SESSION_KINDS, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { GO_ON } from "./nudge.ts";
-import { stoppedByProvider } from "./reports.ts";
 import { runtimesOf } from "./run.ts";
 import { readScreen, sendVerified, statusLookup } from "./sessions.ts";
 import { type Lane, type LaneStatus, sessionOf, statusOf, withStatus } from "./registry.ts";
@@ -9,8 +10,7 @@ import { type Lane, type LaneStatus, sessionOf, statusOf, withStatus } from "./r
 /**
  * One state for "wait": a paused lane is skipped by the freshness sweep and its agent's goal is paused,
  * so neither a nudge nor goal continuation wakes it until it is resumed (issue #11). The lane is marked
- * paused only once the pane shows the goal paused, or shows that its model provider stopped it, so that no turn runs: a
- * silenced lane whose goal still runs is the bug itself.
+ * paused only once the pane shows the goal paused: a silenced lane whose goal still runs is the bug itself.
  */
 export type PauseResult = { readonly lane: Lane; readonly lines: readonly string[]; readonly code: 0 | 2 | 3 };
 
@@ -27,8 +27,7 @@ const count = (screen: string, shown: RegExp): number => screen.match(shown)?.le
 /**
  * Sends a goal command and confirms it from the screen: one more matching line than before it was sent. An agent
  * session (omo-host) prints the command's answer to no screen, so its goal status is read from the agent instead:
- * `wanted`, or `none` (no goal, which the screen shows as "no goal exists"). `stopped`: no answer from a lane that its
- * model provider had stopped, so no turn runs there.
+ * `wanted`, or `none` (no goal, which the screen shows as "no goal exists").
  */
 const goalCommand = async (
   deps: FlowDeps,
@@ -36,28 +35,31 @@ const goalCommand = async (
   text: string,
   shown: RegExp,
   wanted: string,
-): Promise<"confirmed" | "stopped" | "unconfirmed" | "failed"> => {
+): Promise<"confirmed" | "unconfirmed" | "failed"> => {
   const rts = runtimesOf(deps);
   const fromAgent = AGENT_SESSION_KINDS.has(ref.runtime);
-  const first = fromAgent ? "" : await readScreen(rts, ref, 200);
-  const before = count(first, shown);
+  const before = fromAgent ? 0 : count(await readScreen(rts, ref, 200), shown);
   const done = async (): Promise<boolean> => {
     if (!fromAgent) return count(await readScreen(rts, ref, 200), shown) > before;
     const goal = (await rts.for(ref).probe(ref)).goal;
     return goal === wanted || goal === "none";
   };
-  // hc types only by force into a lane that its model provider stopped: omo reports it as an error or a block.
-  const stopped = stoppedByProvider(first);
-  const sent = await sendVerified(rts, deps.clock, ref, text, stopped ? "any" : undefined, stopped);
-  if (sent === "failed") return "failed";
+  if ((await sendVerified(rts, deps.clock, ref, text)) === "failed") return "failed";
   for (let attempt = 0; attempt < READ_BACK_TRIES; attempt++) {
     if (await done()) return "confirmed";
     await deps.clock.sleep(700);
   }
-  // No answer, and still stopped where it was: no turn runs in it.
-  if (!stopped || (await statusLookup(rts, ref)).status === "working") return "unconfirmed";
-  return stoppedByProvider(await readScreen(rts, ref, 200)) ? "stopped" : "unconfirmed";
+  return "unconfirmed";
 };
+
+/**
+ * Kept from the moment a pause is asked for until it is confirmed or lifted: a pause that could not be confirmed leaves
+ * the lane `working`, and yet someone said wait. A file of its own, because a sweep may write the record meanwhile.
+ */
+const requestFile = (stateDir: string, key: string): string => join(stateDir, "pause-requests", key);
+export const pauseAsked = (stateDir: string, key: string): boolean => existsSync(requestFile(stateDir, key));
+export const dropPauseRequest = (stateDir: string, key: string): void =>
+  rmSync(requestFile(stateDir, key), { force: true });
 
 /** The status a paused lane had before its pause. */
 const beforePause = (lane: Lane): LaneStatus =>
@@ -69,11 +71,13 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   if (!PAUSABLE.has(status)) return { lane, lines: [`NOT_PAUSED ${lane.key} is ${status}, not working`], code: 2 };
   const ref = sessionOf(lane);
   if (!ref) return { lane, lines: [`PAUSE_UNVERIFIED ${lane.key} has no pane, so its goal cannot be paused`], code: 3 };
+  const request = requestFile(deps.config.stateDir, lane.key);
+  mkdirSync(dirname(request), { recursive: true });
+  writeFileSync(request, new Date(deps.clock.now()).toISOString());
   // The goal first: stopping the running turn must not hand off to a goal continuation. sendVerified delivers it under
   // the status it reads, so a working agent gets it as queued input ("working"), an idle one under "idle".
   const goal = await goalCommand(deps, ref, "/goal pause", PAUSED_SHOWN, "paused");
-  // No turn runs in a stopped lane and freshness leaves a paused one alone; what else may start it, checkPausedLane reports.
-  if (goal !== "confirmed" && goal !== "stopped")
+  if (goal !== "confirmed")
     return { lane, lines: [`PAUSE_UNVERIFIED ${lane.key} /goal pause ${goal}; lane left ${status}`], code: 3 };
   const at = new Date(deps.clock.now()).toISOString();
   const paused = withStatus(lane, "paused", note, at, {
@@ -82,49 +86,44 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
     lastFreshnessNote: undefined,
   });
   await deps.registry.write(paused);
+  dropPauseRequest(deps.config.stateDir, lane.key);
   const rts = runtimesOf(deps);
   const running = (await statusLookup(rts, ref)).status === "working";
   if (running) await rts.for(ref).keys(ref, ["escape"]);
   return {
     lane: paused,
-    lines: [
-      `PAUSED ${lane.key} ${goal === "stopped" ? "its model provider had stopped it, goal pause not confirmed" : "goal paused"}${running ? ", running turn interrupted" : ""}`,
-    ],
+    lines: [`PAUSED ${lane.key} goal paused${running ? ", running turn interrupted" : ""}`],
     code: 0,
   };
 };
 
 export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Promise<PauseResult> => {
+  if (statusOf(lane) !== "paused" && pauseAsked(deps.config.stateDir, lane.key)) {
+    dropPauseRequest(deps.config.stateDir, lane.key);
+    return {
+      lane,
+      lines: [`RESUMED ${lane.key} its unconfirmed pause is lifted; lane stays ${statusOf(lane)}`],
+      code: 0,
+    };
+  }
   if (statusOf(lane) !== "paused")
     return { lane, lines: [`NOT_RESUMED ${lane.key} is ${statusOf(lane)}, not paused`], code: 2 };
   const ref = sessionOf(lane);
   if (!ref)
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} has no pane, so its goal cannot be resumed`], code: 3 };
   const goal = await goalCommand(deps, ref, "/goal resume", RESUMED_SHOWN, "active");
-  if (goal !== "confirmed" && goal !== "stopped")
+  if (goal !== "confirmed")
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} /goal resume ${goal}; lane left paused`], code: 3 };
-  // Freshness wakes only some of the lanes that can be paused, so a stopped one is told here to go on.
-  const told =
-    goal === "stopped" ? await sendVerified(runtimesOf(deps), deps.clock, ref, GO_ON, "any", true) : undefined;
-  if (told === "failed")
-    return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} refused the text; lane left paused`], code: 3 };
   const now = deps.clock.now();
   // Quiet time starts again at the resume: a long pause must not turn into an instant nudge.
   const resumed = withStatus(lane, beforePause(lane), note, new Date(now).toISOString(), {
     lastReplyAt: now,
-    ...(goal === "stopped" ? { lastWakeAt: now } : {}),
     pausedFrom: undefined,
     pausedSeenWorking: undefined,
     lastFreshnessNote: undefined,
   });
   await deps.registry.write(resumed);
-  return {
-    lane: resumed,
-    lines: [
-      `RESUMED ${lane.key} as ${statusOf(resumed)}, ${goal === "stopped" ? `told to go on, delivery ${told}` : "goal resumed"}`,
-    ],
-    code: 0,
-  };
+  return { lane: resumed, lines: [`RESUMED ${lane.key} as ${statusOf(resumed)}, goal resumed`], code: 0 };
 };
 
 export type PausedCheck = { readonly lane: Lane; readonly outcome: "working-while-paused" } | null;

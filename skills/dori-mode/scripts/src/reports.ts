@@ -114,9 +114,6 @@ const inputBox = (screen: string) => {
   return { typed, above: visible.slice(0, at), footer: rows.slice(rule + 1).join("\n") };
 };
 
-/** Whether someone's unsent text stands in the lane's input. A line typed there would send that text along. */
-export const hasDraft = (screen: string): boolean => Boolean(inputBox(screen)?.typed);
-
 /**
  * The lane's turn ended because the model provider failed, and any message starts it again. omo says so under its input:
  * `failed · provider_error`, or, once a goal gave up trying, that goal's cap with the provider's error among the last

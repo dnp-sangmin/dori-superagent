@@ -7,6 +7,7 @@ import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from ".
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
+import { dropPauseRequest } from "./pause.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
 
@@ -153,6 +154,7 @@ export const closeLane = async (
   const at = iso(deps.clock);
   const receipt = { checks, note, cleanup };
   await deps.registry.write(withStatus(lane, "closed", note, at, { closedAt: at, receipt }));
+  dropPauseRequest(deps.config.stateDir, lane.key);
   // A host session is resumed by any read that names it, so one read between its close and this write (a launch's
   // startup check) brings it back: close it once more now that every reader sees the lane closed.
   if (ref && AGENT_SESSION_KINDS.has(ref.runtime)) await closeSession(deps, ref);

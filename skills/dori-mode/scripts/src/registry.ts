@@ -41,8 +41,8 @@ export type Lane = {
   readonly closedAt?: string;
   readonly lastReplyAt?: number;
   readonly lastNudgeAt?: number;
-  /** When the lane was last told to go on after its model provider failed. */
-  readonly lastWakeAt?: number;
+  /** The messages to go on since its model provider stopped it: how many, and when the last one went. */
+  readonly wakes?: { readonly count: number; readonly at: number } | undefined;
   readonly lastAutoReplyAt?: number;
   /** The [REPORT] line the freshness sweep last posted, so a stale screen is never posted twice. */
   readonly lastPostedReport?: string | undefined;
