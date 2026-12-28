@@ -88,7 +88,8 @@ export function systemdFiles(s: Service, table: string): Record<string, string> 
       Unit: [description],
       Timer:
         "every" in when
-          ? [`OnActiveSec=${when.every}`, `OnUnitActiveSec=${when.every}`, "AccuracySec=1s"]
+          ? // Not OnActiveSec: every daemon-reload starts that one again, and the first run may never come.
+            [`OnStartupSec=${when.every}`, `OnUnitActiveSec=${when.every}`, "AccuracySec=1s"]
           : // A time that passed while the machine was off runs once when it is back, as launchd does after sleep.
             [
               ...when.at.map((t) => `OnCalendar=${calendar(parseClock(t), s.env?.["TZ"])}`),
