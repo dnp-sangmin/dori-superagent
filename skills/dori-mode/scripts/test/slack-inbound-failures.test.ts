@@ -20,6 +20,7 @@ async function twoThreads(name: string, refuse: Record<string, string>) {
       : Object.fromEntries(new URLSearchParams(raw));
     const error = refuse[String(p["ts"])] ?? refuse[method];
     if (error === "NETWORK") throw new Error("NETWORK");
+    if (error === "no answer") throw new DOMException("The operation timed out.", "TimeoutError");
     const reply = {
       ts: String(Number(p["ts"]) + 1),
       thread_ts: p["ts"],
@@ -71,6 +72,7 @@ test("any other failure fails the whole poll, and nothing it had read is lost", 
     ["service", "internal_error"],
     ["token", "token_revoked"],
     ["network", "NETWORK"],
+    ["silence", "no answer"],
   ] as const) {
     const s = await twoThreads(name, { "200.1": why });
     const { poll } = s.process();

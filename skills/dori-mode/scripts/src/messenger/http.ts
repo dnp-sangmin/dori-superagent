@@ -70,8 +70,12 @@ export const withBackoff = async (
   for (let attempt = 0; attempt < policy.attempts; attempt++) {
     const replayable = req.replayable ?? req.method !== "POST";
     last = await http(req).catch((e: unknown) => {
-      if (replayable || !(e instanceof DOMException && e.name === "TimeoutError")) throw e;
-      throw new MessengerError("no answer in time: outcome uncertain. Check the destination before retrying.", 0);
+      if (!(e instanceof DOMException && e.name === "TimeoutError")) throw e;
+      const what = `no answer within ${timeoutOf(req) / 1000} s`;
+      throw new MessengerError(
+        replayable ? what : `${what}: outcome uncertain. Check the destination before retrying.`,
+        0,
+      );
     });
     if (last.status !== 429 && last.status < 500) return last;
     if (last.status >= 500 && !replayable)

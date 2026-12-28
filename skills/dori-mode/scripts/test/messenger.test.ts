@@ -213,7 +213,7 @@ test("a post that gets no answer in time is uncertain and is not sent again; a r
   const slack = new Slack(http, sleeps().clock, { token: "fixture" });
   await expect(slack.post("C1", "once")).rejects.toThrow(/outcome uncertain/);
   expect(seen).toHaveLength(1);
-  await expect(slack.call("conversations.replies", {})).rejects.toThrow(/timed out/);
+  await expect(slack.call("conversations.replies", {})).rejects.toThrow(/^no answer within 15 s$/);
 });
 
 test("a long poll and a file get more time than a plain call", async () => {
