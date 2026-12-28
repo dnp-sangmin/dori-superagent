@@ -93,3 +93,39 @@ test("a silent lane with unsent text in its input is named once and not typed in
   expect(kinds).toEqual(["warning"]);
   expect(world.calls.filter((c) => c.includes("send"))).toEqual([]);
 });
+
+test("a wake that was not typed is tried again on the next sweep, and a paused lane gets none", async () => {
+  reports.report(lane.key, "milestone", "started", T0);
+  const world = newWorld();
+  const clock = fakeClock(T0 + 25 * MIN);
+  const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20 });
+  const sweep = async (term: Parameters<typeof hcTerm>[0]): Promise<string[]> => {
+    world.terminals = { t7: hcTerm(term) };
+    clock.at += 5 * MIN;
+    await freshnessTick(deps, "/home/test");
+    return world.calls
+      .splice(0)
+      .filter((c) => c.includes("send"))
+      .map((c) => c.at(-1) ?? "");
+  };
+  const stopped = PROVIDER_FAILED + box("", FAILED);
+  await deps.registry.write(lane);
+  await sweep({ screen: "❯ " });
+  // A shell in front: nothing may be typed.
+  expect(await sweep({ screen: stopped, foreground: { name: "zsh", argv: ["zsh"], pid: 950 } })).toEqual([]);
+  await deps.registry.write({ ...lane, status: "paused" });
+  expect(await sweep({ screen: stopped, status: { state: "error" } })).toEqual([]);
+  await deps.registry.write(lane);
+  expect(await sweep({ screen: stopped, status: { state: "error" } })).toEqual([expect.stringContaining("Go on")]);
+});
+
+test("an adopted lane whose pane is gone does not end the sweep of the lanes after it", async () => {
+  const world = newWorld();
+  world.terminals = { t8: hcTerm({ screen: box("", "done") }) };
+  const deps = depsFor(world, fakeClock(T0 + 25 * MIN), state.dir, { nudgeAfterMin: 20 });
+  const { reportProtocol: _, ...adopted } = lane;
+  await deps.registry.write({ ...adopted, key: "a-gone", lastReplyAt: T0 });
+  await deps.registry.write({ ...adopted, key: "b-here", lastReplyAt: T0, sessionRef: { runtime: "hc", id: "t8" } });
+  const acts = await freshnessTick(deps, "/home/test");
+  expect(acts.filter((a) => a.kind === "nudged").map((a) => a.lane)).toEqual(["a-gone", "b-here"]);
+});

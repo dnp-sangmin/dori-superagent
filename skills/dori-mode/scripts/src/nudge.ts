@@ -1,18 +1,28 @@
 import type { FlowDeps } from "./done-flow.ts";
 import type { SweepAct } from "./freshness.ts";
-import type { Lane } from "./registry.ts";
+import { type Lane, statusOf } from "./registry.ts";
 import { hasDraft, stoppedByProvider } from "./reports.ts";
 import { runtimesOf } from "./run.ts";
 import { readScreen, sendVerified } from "./sessions.ts";
 
 type Ref = Parameters<typeof sendVerified>[2];
+/** A pane that cannot be read shows nothing here: one lane whose pane is gone must not end the sweep of the others. */
+const screenOf = async (deps: FlowDeps, ref: Ref): Promise<string> => {
+  try {
+    return await readScreen(runtimesOf(deps), ref);
+  } catch (e) {
+    console.error(`freshness ${ref.id}: ${e instanceof Error ? e.message : String(e)}`);
+    return "";
+  }
+};
+
 type Sweep = { readonly deps: FlowDeps; readonly ref: Ref; readonly now: number; readonly acts: SweepAct[] };
 
 /** Asks a lane that has gone quiet for a progress line, once per silence. Unsent text in its input is named instead. */
 export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane, silentMin: number): Promise<Lane> => {
   const rts = runtimesOf(deps);
   const lane = { ...record, lastNudgeAt: now };
-  if (hasDraft(await readScreen(rts, ref))) {
+  if (hasDraft(await screenOf(deps, ref))) {
     await deps.registry.write(lane);
     const detail = `${silentMin} min silent and not nudged: unsent text stands in its input`;
     acts.push({ kind: "warning", lane: lane.key, detail });
@@ -28,14 +38,16 @@ export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane,
 /** Tells a lane that its model provider stopped to go on, at most once per nudgeAfterMin; one not typed is tried again. */
 export const wakeLane = async ({ deps, ref, now, acts }: Sweep, record: Lane): Promise<void> => {
   if (now - (record.lastWakeAt ?? 0) < deps.config.nudgeAfterMin * 60_000) return;
-  const rts = runtimesOf(deps);
-  // Read here, not earlier in the sweep: someone may have come to the pane since.
-  if (!stoppedByProvider(await readScreen(rts, ref))) return;
+  // Read here, not earlier in the sweep: someone may have come to the pane or paused the lane since.
+  if (!stoppedByProvider(await screenOf(deps, ref))) return;
+  const open = await deps.registry.read(record.key);
+  if (!open || statusOf(open) !== "working") return;
   const text =
     "[LEAD] the model provider failed and your turn ended there. Go on where you stopped. This lifts no hold and gives no approval.";
   // omo reports such a stop as an error or a block, which hc types into only by force. The screen has shown an empty input.
-  const delivery = await sendVerified(rts, deps.clock, ref, text, "any", true);
+  const delivery = await sendVerified(runtimesOf(deps), deps.clock, ref, text, "any", true);
   if (delivery === "failed") return;
-  await deps.registry.write({ ...record, lastWakeAt: now });
+  const latest = await deps.registry.read(record.key);
+  if (latest) await deps.registry.write({ ...latest, lastWakeAt: now });
   acts.push({ kind: "nudged", lane: record.key, detail: `model provider failed, delivery ${delivery}` });
 };
