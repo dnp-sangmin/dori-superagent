@@ -130,6 +130,8 @@ export class World {
       this.addPane(pane, "shell");
       return ok({ pane: { pane_id: pane, tab_id: "w1:t1", workspace_id: "w1" } });
     }
+    if (group === "pane" && verb === "list")
+      return ok({ panes: [...this.panes.keys()].map((pane_id) => ({ pane_id, workspace_id: "w1" })) });
     const pane = id ? this.panes.get(id) : undefined;
     if (!pane) return { code: 1, stdout: "", stderr: `pane_not_found ${id}` };
     if (group === "pane" && verb === "get") {

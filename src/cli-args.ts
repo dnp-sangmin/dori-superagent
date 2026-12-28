@@ -3,6 +3,8 @@ import { Refusal } from "./refusal.ts";
 export const USAGE = `dori - a proactive multi-session harness on herdr or hc + omo
 
   dori up [--cwd DIR]                         open lead, duty, duty loop and hourly loop sessions
+                  [--resume]                  open only the ones that are down, the lead and duty in their own conversation:
+                                              for every boot, and safe to run again
   dori role <lead|duty> [REF]                 register a session (w1:p3, herdr:w1:p3, hc:t7) as lead or duty (default: this one)
   dori start <key> --brief FILE [--cwd DIR]   open a lane: new tab, omo session, brief + lane rules
   dori report <key> --text T [--status working|waiting]

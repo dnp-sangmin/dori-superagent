@@ -91,6 +91,8 @@ hc has no workspaces, tabs or layout. Dori opens one terminal per session and la
 
 `hc ls --label dori.group=<g>` lists one home's sessions. The terminal also gets the session name as its hc name when no live terminal holds it, but Dori identifies a terminal by its address and labels, never by the name.
 
+`dori up --resume` opens only the roles that are down, so one command serves the first start, every boot and a crashed role. It waits up to a minute for the runtime to answer, gives the lead and duty a recorded agent session (`omo --session-id`, kept in `up.json`) so they return in their own conversation, moves messages that waited for them, and tells the lead that its monitors are gone. A session a plain `dori up` opened has no recorded id; its role returns in a new conversation. Lanes are not reopened: the duty loop reports one whose session is gone as lost.
+
 Only one duty loop runs per home, whatever the runtime: it takes `duty/lock` under `DORI_HOME`, and a second `dori duty` is refused while it is held.
 
 ## Targets

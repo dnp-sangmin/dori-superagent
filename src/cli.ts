@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { runBuild } from "./builds.ts";
 import { runBacklog, runDuty, runLoop } from "./cli-loops.ts";
-import { status, up } from "./cli-up.ts";
+import { status, up, upResume } from "./cli-up.ts";
 import { done, ready, report, startLane } from "./lanes.ts";
 import { mergeGate, review } from "./gate.ts";
 import { need, one, parse, textOf, USAGE } from "./cli-args.ts";
@@ -59,10 +59,12 @@ export async function main(argv: readonly string[], d: Deps = defaultDeps()): Pr
   if (cmd !== undefined && COMMANDS.has(cmd)) d.usage.touch();
   switch (cmd) {
     case "up": {
-      const cwd = resolve(one(a, "cwd") ?? process.cwd());
+      const given = one(a, "cwd");
+      const cwd = resolve(given ?? process.cwd());
       // Checked before the first session opens: all four sessions would start in it.
       if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Refusal(`no directory ${cwd}`);
-      await up(d, cwd);
+      if (a.flags.has("resume")) await upResume(d, given === undefined ? undefined : cwd);
+      else await up(d, cwd);
       return 0;
     }
     case "role": {

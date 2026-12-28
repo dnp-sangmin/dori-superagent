@@ -17,7 +17,12 @@ const carried = (m: QueuedMessage): QueuedMessage =>
   m.attempt?.state === "typed" ? { ...m, attempt: { at: m.attempt.at, state: "ambiguous", detail: GONE_INPUT } } : m;
 
 /** Runs `body` under the inbox locks of every ref (in the order given), retrying while another flush holds one. */
-async function underLocks(d: Deps, refs: readonly SessionRef[], opts: MigrateOpts, body: () => void): Promise<void> {
+async function underLocks(
+  d: Deps,
+  refs: readonly SessionRef[],
+  opts: Pick<MigrateOpts, "sleep">,
+  body: () => void,
+): Promise<void> {
   for (let tries = 0; ; tries++) {
     const held: (() => void)[] = [];
     for (const ref of refs) {
@@ -59,7 +64,12 @@ function mergeFile(src: string, dst: string, map: (m: QueuedMessage) => QueuedMe
  * Step (6): writes the `.forward` marker on the old inbox naming the new ref, then merges the old entries into the new
  * inbox under both inbox locks. Plain entries stay queued, held stay held, typed become held.
  */
-export async function moveInbox(d: Deps, from: SessionRef, to: SessionRef, opts: MigrateOpts): Promise<void> {
+export async function moveInbox(
+  d: Deps,
+  from: SessionRef,
+  to: SessionRef,
+  opts: Pick<MigrateOpts, "sleep">,
+): Promise<void> {
   const old = d.store.inboxPath(from);
   await underLocks(d, [from, to], opts, () => {
     const marker = `${old}.forward`;
@@ -70,7 +80,12 @@ export async function moveInbox(d: Deps, from: SessionRef, to: SessionRef, opts:
 }
 
 /** Step (8): drains what late senders appended to the old path into the new inbox, then removes the marker. */
-export async function drainForward(d: Deps, from: SessionRef, to: SessionRef, opts: MigrateOpts): Promise<void> {
+export async function drainForward(
+  d: Deps,
+  from: SessionRef,
+  to: SessionRef,
+  opts: Pick<MigrateOpts, "sleep">,
+): Promise<void> {
   const old = d.store.inboxPath(from);
   await underLocks(d, [to], opts, () => {
     d.store.mergeForwarded(to);
@@ -79,7 +94,12 @@ export async function drainForward(d: Deps, from: SessionRef, to: SessionRef, op
 }
 
 /** Rollback after step (6) ran: the entries go back to the old inbox (unchanged, held entries still held). */
-export async function moveBack(d: Deps, from: SessionRef, to: SessionRef, opts: MigrateOpts): Promise<void> {
+export async function moveBack(
+  d: Deps,
+  from: SessionRef,
+  to: SessionRef,
+  opts: Pick<MigrateOpts, "sleep">,
+): Promise<void> {
   const old = d.store.inboxPath(from);
   if (!existsSync(`${old}.forward`)) return;
   await underLocks(d, [from, to], opts, () => {
