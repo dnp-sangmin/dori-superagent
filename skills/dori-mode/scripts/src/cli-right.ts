@@ -1,16 +1,30 @@
 /** dori right: which machine may answer, and handing that over. */
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { AnswerRight, type Handover } from "./answer-right.ts";
+import { AnswerRight } from "./answer-right.ts";
 import { type Cli, type Command, die } from "./cli-context.ts";
-import type { DoriConfig } from "./config.ts";
+import { type DoriConfig, loadConfig } from "./config.ts";
+import { readHandover } from "./handover.ts";
 import { machineId, machineName } from "./machine-name.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
 
 /** The right this machine must hold before it writes; undefined when the config does not ask for one. */
 export const answerRight = (config: DoriConfig, clock: Clock = realClock): AnswerRight | undefined =>
   config.answerRight === "required" ? new AnswerRight(config.stateDir, machineName(machineId()), clock) : undefined;
+
+/**
+ * For a command that keeps running: the setting may come after it started, and a watch that did not notice would go on
+ * reading through a hand-over.
+ */
+export const watchedRight = () => {
+  const now = async () => answerRight(await loadConfig());
+  const write = async <T>(send: () => Promise<T>): Promise<T> => {
+    const right = await now();
+    return right ? right.write(send) : send();
+  };
+  return { now, write };
+};
 
 const SETTLE_MS = 5_000;
 
@@ -60,7 +74,7 @@ export const right: Command = async (cli) => {
   } else if (verb === "take") {
     const file =
       target ?? die("usage: dori right take <file> | dori right take --alone (no other machine answers: I looked)");
-    await held.take(JSON.parse(readFileSync(file, "utf8")) as Handover);
+    await held.take(readHandover(file));
     console.log("TAKEN this machine answers");
   } else if (verb === "drop") {
     await held.drop();

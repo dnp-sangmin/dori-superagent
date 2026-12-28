@@ -102,14 +102,50 @@ test("a setting that is not understood stops the command, it does not switch the
   expect(result.said).toContain("invalid answerRight");
 });
 
-test("presence on a machine without the right opens nothing and says so", async () => {
-  const proc = machine("next").start("presence", "slack");
+/** What a running command prints, up to the line that holds `until`; `then` runs once `first` was printed. */
+const watch = async (
+  proc: ReturnType<ReturnType<typeof machine>["start"]>,
+  until: string,
+  first = "",
+  then = () => {},
+) => {
   let said = "";
+  let told = false;
   for await (const chunk of proc.stdout) {
     said += new TextDecoder().decode(chunk);
-    if (said.includes("PRESENCE slack")) break;
+    if (!told && said.includes(first)) then();
+    told ||= said.includes(first);
+    if (said.includes(until)) break;
   }
   proc.kill();
+  return said;
+};
+
+test("a watch that runs already notices the setting", async () => {
+  const proc = machine("old", undefined).start("inbound", "slack", "--loop", "0.001");
+  const said = await watch(proc, "INBOUND_WAITING slack", "INBOUND_READY", () => void machine("old"));
+  expect(said).toContain("INBOUND_WAITING slack");
+});
+
+test("a file that is not a whole hand-over is refused in one line, and nothing changes", async () => {
+  const next = machine("next");
+  const file = join(state.dir, "cut.json");
+  for (const text of [
+    '{"to":"',
+    "null",
+    '{"to":"x","epoch":1,"threads":{}}',
+    '{"to":"x","epoch":1,"threads":[{"channel":"C1"}]}',
+  ]) {
+    writeFileSync(file, text);
+    const { code, said } = await next("right", "take", file);
+    expect([code, said.split("\n").length]).toEqual([1, 1]);
+    expect(said).toContain("hand-over");
+  }
+  expect(existsSync(join(state.dir, "next", "slack-threads.json"))).toBe(false);
+});
+
+test("presence on a machine without the right opens nothing and says so", async () => {
+  const said = await watch(machine("next").start("presence", "slack"), "PRESENCE slack");
   expect(said).toContain("PRESENCE slack waiting: this machine does not answer");
   expect(calls()).toEqual([]);
 });

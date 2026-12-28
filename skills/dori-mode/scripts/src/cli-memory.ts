@@ -1,6 +1,6 @@
-import { AnswerRightError } from "./answer-right.ts";
 import { type Cli, type Command, die } from "./cli-context.ts";
 import { Memory } from "./memory-store.ts";
+import { AnswerRightError } from "./messenger/http.ts";
 import { WorklogError } from "./worklog.ts";
 
 function open(cli: Cli, platform: string) {

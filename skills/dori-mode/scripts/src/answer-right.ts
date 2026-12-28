@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { replaceDurably } from "./durable-file.ts";
 import { type Flock, loadFlock } from "./heavy-lock.ts";
-import { MessengerError } from "./messenger/http.ts";
-import type { LedgerThread } from "./messenger/thread-ledger.ts";
+import { type Handover, threadPlaces } from "./handover.ts";
+import { AnswerRightError } from "./messenger/http.ts";
 import type { Clock } from "./run.ts";
 
 /** What this machine knows about who may answer. `to` is the machine the right was last given to. */
@@ -20,15 +20,6 @@ type State = {
 
 /** Says whether the lead has answered everything it read; "a person looks" when nothing here can tell. */
 export type Settled = (() => Promise<boolean>) | "a person looks";
-
-/** What one machine hands the next: the right itself, and how far every followed thread was read. */
-export type Handover = { readonly to: string; readonly epoch: number; readonly threads: readonly LedgerThread[] };
-
-export class AnswerRightError extends MessengerError {
-  constructor(message: string) {
-    super(message, 0);
-  }
-}
 
 const POLL_MS = 50;
 /** Nobody holds a lock alone for longer than a few file writes, so a longer wait means that the lock does not work here. */
@@ -165,7 +156,11 @@ export class AnswerRight {
       throw new AnswerRightError("this machine does not hold the right");
     if (now.holder === this.machine) await this.stopAnswering(now, to, settled, waitMs);
     // Every post that was under way is over once this lock is free.
-    return this.locked("write", LOCK_EX, () => ({ to, epoch: this.state().epoch, threads: this.threads() }));
+    return this.locked("write", LOCK_EX, () => ({
+      to,
+      epoch: this.state().epoch,
+      threads: threadPlaces(this.stateDir),
+    }));
   }
 
   private async stopAnswering(from: State, to: string, settled: Settled, waitMs: number): Promise<void> {
@@ -190,7 +185,16 @@ export class AnswerRight {
         `NOT_YET reading has stopped for ${Math.round(waitMs / 1000) + 60} seconds: look at the lead, and run the same command again once it has answered everything it read`,
       );
     const deadline = this.clock.now() + waitMs;
-    while (settled !== "a person looks" && !(await settled())) {
+    const look = async (): Promise<boolean> => {
+      try {
+        return settled === "a person looks" || (await settled());
+      } catch (e) {
+        await change(held);
+        const why = e instanceof Error ? e.message : String(e);
+        throw new AnswerRightError(`cannot see the lead (${why}); nothing changed, this machine still answers`);
+      }
+    };
+    while (!(await look())) {
       if (this.clock.now() < deadline) continue;
       await change(held);
       throw new AnswerRightError(
@@ -201,15 +205,6 @@ export class AnswerRight {
     if (this.clock.now() >= (mine.closingUntil ?? 0))
       throw new AnswerRightError("this machine slept through the hand-over; nothing changed, it still answers");
     await change({ holder: null, epoch: this.later(from.epoch), to });
-  }
-
-  private threads(): LedgerThread[] {
-    try {
-      return JSON.parse(readFileSync(join(this.stateDir, "slack-threads.json"), "utf8")) as LedgerThread[];
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw e;
-    }
   }
 
   /** Takes a right that was given to this machine, and reads on from where the other one stopped. */

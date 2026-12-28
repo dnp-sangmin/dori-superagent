@@ -209,3 +209,11 @@ test("when a person looks, the reading stops first and the word counts only whil
   expect((await looked()).to).toBe("next");
   expect(old.holds()).toBe(false);
 });
+
+test("a lead that cannot be looked at leaves everything as it was", async () => {
+  const blind = async () => {
+    throw new Error("herdr is not there");
+  };
+  await expect(old.give("next", blind, 0)).rejects.toThrow("cannot see the lead (herdr is not there); nothing changed");
+  expect(await old.read(async () => {})).toBe("read");
+});

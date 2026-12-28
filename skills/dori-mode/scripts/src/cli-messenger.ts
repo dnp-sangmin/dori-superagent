@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 /** dori send, presence, inbound and transcribe: the messengers. */
 import { type Command, die, envSlackToken, every, slackAuth } from "./cli-context.ts";
 import { deliver } from "./cli-memory.ts";
-import { answerRight } from "./cli-right.ts";
+import { answerRight, watchedRight } from "./cli-right.ts";
 import { Discord, discordPresence } from "./messenger/discord.ts";
 import { fetchHttp, MessengerError, UnsafeMessageError } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
@@ -71,9 +71,9 @@ const send: Command = async (cli) => {
   } else die(`unknown platform ${platform}`);
 };
 
-const presence: Command = async ({ key, config }) => {
+const presence: Command = async ({ key }) => {
   if (key === "slack") {
-    const right = answerRight(config);
+    const watched = watchedRight();
     const auth = {
       token: envSlackToken() ?? die(NO_SLACK_TOKEN),
       cookie:
@@ -81,7 +81,7 @@ const presence: Command = async ({ key, config }) => {
         die("DORI_SLACK_COOKIE is not set (user-token presence needs the d cookie)"),
     };
     const p = slackPresence(
-      new Slack(fetchHttp, realClock, auth, undefined, undefined, right),
+      new Slack(fetchHttp, realClock, auth, undefined, undefined, watched),
       (url, headers) => {
         const options: Bun.WebSocketOptions = { headers: { ...headers } };
         const ws = new WebSocket(url, options);
@@ -91,9 +91,9 @@ const presence: Command = async ({ key, config }) => {
     );
     console.log("PRESENCE_READY slack");
     await every(1, async () => {
+      const right = await watched.now();
       if (!right || right.holds()) return console.log(`PRESENCE slack ${await p.hold()}`);
-      // Only the line closes: the account is shown as the machine that answers wants it.
-      await p.release().catch(() => {});
+      p.wait();
       console.log("PRESENCE slack waiting: this machine does not answer");
     });
   } else if (key === "discord") {
@@ -157,8 +157,8 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
   if (key !== "slack") die("inbound supports slack or telegram");
   const auth = slackAuth(envSlackToken() ?? die(NO_SLACK_TOKEN));
   const ledger = new ThreadLedger(`${config.stateDir}/slack-threads.json`);
-  const right = answerRight(config);
-  const slack = new Slack(fetchHttp, realClock, auth, undefined, ledger, right);
+  const watched = watchedRight();
+  const slack = new Slack(fetchHttp, realClock, auth, undefined, ledger, watched);
   const told = new Set<string>();
   const warn = (message: string) => {
     if (!told.has(message)) console.log(`WARN ${message}`.slice(0, 300));
@@ -173,13 +173,13 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
       die(`--rest-to ${restTo} is not writable: ${e instanceof Error ? e.message : String(e)}`);
     }
   console.log("INBOUND_READY slack");
-  const poll = async () => {
+  const poll = async (viewOnce: boolean) => {
     let mark = async (): Promise<void> => {};
     const afterPrint = (m: typeof mark): void => {
       mark = m;
     };
     writeInbound(
-      await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint, viewOnce: right !== undefined }),
+      await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint, viewOnce }),
       (line) => console.log(line),
       restTo ? (text) => appendFileSync(restTo, text) : undefined,
     );
@@ -192,8 +192,9 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
   };
   let last: keyof typeof says | undefined;
   await every(minutes, async () => {
-    if (!right) return poll();
-    const now = await right.read(poll);
+    const right = await watched.now();
+    if (!right) return poll(false);
+    const now = await right.read(() => poll(true));
     if (now !== last) console.log(says[now]);
     last = now;
   });

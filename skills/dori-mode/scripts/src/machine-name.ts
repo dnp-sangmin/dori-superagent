@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 
-import { AnswerRightError } from "./answer-right.ts";
+import { AnswerRightError } from "./messenger/http.ts";
 
 /** A name for this machine that a copied home folder does not carry along. */
 export const machineName = (id: string): string => {

@@ -48,6 +48,13 @@ export class MessengerError extends Error {
   }
 }
 
+/** This machine may not answer, or its record of that is unusable. Nothing was sent. */
+export class AnswerRightError extends MessengerError {
+  constructor(message: string) {
+    super(message, 0);
+  }
+}
+
 export class UnsafeMessageError extends Error {}
 
 export const guardText = (text: string): string => {
