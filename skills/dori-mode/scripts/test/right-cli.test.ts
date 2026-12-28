@@ -1,68 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { cpSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { leadIdle, settledBy, watchedRight } from "../src/cli-right.ts";
 import { loadConfig } from "../src/config.ts";
 import { machineId } from "../src/machine-name.ts";
-import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
+import { depsFor, fakeClock, newWorld } from "./fakes.ts";
+import { twoMachines } from "./two-machines.ts";
 
-let state: ReturnType<typeof withState>;
-beforeEach(() => {
-  state = withState();
-  // Every request is written down, so a refused command can be shown to have made none.
-  writeFileSync(
-    join(state.dir, "slack.ts"),
-    `import { appendFileSync, existsSync, readFileSync } from "node:fs";
-    globalThis.fetch = (async (url, init) => {
-      const method = String(url).split("/").pop();
-      try {
-        appendFileSync(${JSON.stringify(join(state.dir, "calls"))}, method + "\\n");
-      } catch {
-        console.log("CALL " + method);
-      }
-      const q = new URLSearchParams(String(init?.body ?? String(url).split("?")[1] ?? ""));
-      const said = method.startsWith("conversations.replies") && existsSync(${JSON.stringify(join(state.dir, "said.json"))}) ? JSON.parse(readFileSync(${JSON.stringify(join(state.dir, "said.json"))}, "utf8")) : [];
-      return Response.json({ ok: true, user_id: "U_DORI", channel: "C1", ts: "9.1", messages: said.filter((m) => Number(m.ts) > Number(q.get("oldest") ?? 0)) });
-    });`,
-  );
-});
-afterEach(() => state.done());
+const { state, calls, machine } = twoMachines();
 
-const calls = (): string[] => {
-  const file = join(state.dir, "calls");
-  return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
-};
-
-/** Every write to a file fails, as on a full disk; what is printed goes to a pipe. */
-const FULL_DISK = ["sh", "-c", `trap '' XFSZ; ulimit -f 0; exec "$@"`, "sh"];
-
-const machine = (name: "old" | "next", answerRight: unknown = "required", under: readonly string[] = []) => {
-  const home = join(state.dir, name);
-  const config = join(state.dir, `${name}.json`);
-  writeFileSync(config, JSON.stringify({ answerRight, stateDir: home }));
-  return Object.assign(ran, { start });
-  function start(...args: string[]) {
-    const cli = join(import.meta.dir, "../src/cli.ts");
-    return Bun.spawn([...under, process.execPath, "--preload", join(state.dir, "slack.ts"), cli, ...args], {
-      env: {
-        PATH: process.env["PATH"],
-        HOME: home,
-        DORI_CONFIG: config,
-        DORI_SLACK_TOKEN: "xoxb-fake",
-        DORI_SLACK_COOKIE: "made-up",
-        DORI_MACHINE_ID: (name === "old" ? "a" : "b").repeat(32),
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  }
-  async function ran(...args: string[]) {
-    const proc = start(...args);
-    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    return { code: await proc.exited, said: (out + err).trim() };
-  }
-};
 const post = ["send", "slack", "--to", "C1", "--text", "hello"];
 
 test("a machine without the right sends nothing and reads nothing, by the real commands", async () => {
@@ -157,77 +104,6 @@ test("a file that is not a whole hand-over is refused in one line, and nothing c
   }
   expect((await next("right", "take", file, "--alone")).said).toContain("either the hand-over file or --alone");
   expect(existsSync(join(state.dir, "next", "slack-threads.json"))).toBe(false);
-});
-
-test("the next machine does not print again what the old one printed, and prints what came later", async () => {
-  const [old, next] = [machine("old"), machine("next")];
-  const at = Math.floor(Date.now() / 1000);
-  const said = (...texts: string[]) =>
-    writeFileSync(
-      join(state.dir, "said.json"),
-      JSON.stringify(texts.map((text, n) => ({ ts: `${at + n}.1`, thread_ts: `${at - 9}.1`, user: "U_OWNER", text }))),
-    );
-  await old("right", "take", "--alone");
-  const place = [{ channel: "C1", rootTs: `${at - 9}.1`, seenTs: `${at - 9}.1` }];
-  writeFileSync(join(state.dir, "old", "slack-threads.json"), JSON.stringify(place));
-  said("first");
-  expect((await old("inbound", "slack")).said).toContain("first");
-  const name = /machine=(\S+)/.exec((await next("right")).said)?.[1] ?? "";
-  await old("right", "give", name, "--lead-idle");
-  const file = /(\S+\.json)/.exec((await old("right", "give", name, "--lead-idle")).said)?.[1] ?? "";
-  // The place of the thread is an old one, so only the list of printed posts can tell.
-  const given = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ ...given, read: { ...given.read, threads: place } }));
-  await next("right", "take", file);
-  said("first", "second");
-  const read = (await next("inbound", "slack")).said;
-  expect([read.includes("first"), read.includes("second")]).toEqual([false, true]);
-});
-
-test("a full disk does not make every poll print the same reply again", async () => {
-  const at = Math.floor(Date.now() / 1000);
-  await machine("old")("right", "take", "--alone");
-  const place = [{ channel: "C1", rootTs: `${at - 9}.1`, seenTs: `${at - 9}.1` }];
-  writeFileSync(join(state.dir, "old", "slack-threads.json"), JSON.stringify(place));
-  writeFileSync(
-    join(state.dir, "said.json"),
-    JSON.stringify([{ ts: `${at}.1`, thread_ts: `${at - 9}.1`, user: "U_OWNER", text: "first" }]),
-  );
-  const proc = machine("old", "required", FULL_DISK).start("inbound", "slack", "--loop", "0.001");
-  const count = (text: string, of: RegExp) => [...text.matchAll(of)].length;
-  let said = "";
-  for await (const chunk of proc.stdout) {
-    said += new TextDecoder().decode(chunk);
-    if (count(said, /^CALL auth/gm) && count(said, /^CALL conversations\.(replies|history)/gm) >= 4) break;
-  }
-  proc.kill();
-  expect(count(said, /^INBOUND .*first/gm)).toBe(1);
-  expect(said).toContain("cannot store which posts were printed");
-});
-
-test("a hand-over from another version of Dori is refused, and nothing changes", async () => {
-  const [old, next] = [machine("old"), machine("next")];
-  await old("right", "take", "--alone");
-  const name = /machine=(\S+)/.exec((await next("right")).said)?.[1] ?? "";
-  await old("right", "give", name, "--lead-idle");
-  const given = await old("right", "give", name, "--lead-idle");
-  const file = /(\S+\.json)/.exec(given.said)?.[1] ?? "";
-  const whole = JSON.parse(readFileSync(file, "utf8"));
-  const before = (await next("right")).said;
-  const other = join(state.dir, "other.json");
-  for (const change of [
-    { format: 3 },
-    { format: undefined, read: undefined, threads: whole.read?.threads ?? [] },
-    { later: 1 },
-    { read: { ...whole.read, later: 1 } },
-  ]) {
-    writeFileSync(other, JSON.stringify({ ...whole, ...change }));
-    const { code, said } = await next("right", "take", other);
-    expect([code, said.split("\n").length]).toEqual([1, 1]);
-    expect(said).toContain("the same version on both machines");
-    expect((await next("right")).said).toBe(before);
-  }
-  expect((await next("right", "take", file)).said).toContain("TAKEN");
 });
 
 test("presence on a machine without the right opens nothing and says so", async () => {
