@@ -218,7 +218,7 @@ export class Supervision {
               return [JSON.parse(line) as UsageSnapshot];
             } catch (error) {
               if (skipTorn(path, i, line)) return [];
-              throw error;
+              throw new Error(`${path}:${i + 1}: ${error instanceof Error ? error.message : String(error)}`);
             }
           })
           .findLast((entry) => entry.final === true)

@@ -25,5 +25,5 @@ for (const [what, tail] of [
 test("a line that never was a record is still an error", () => {
   const s = setup();
   appendFileSync(s.d.store.inboxPath(pane), "not a record\n");
-  expect(() => s.d.store.queued(pane)).toThrow();
+  expect(() => s.d.store.queued(pane)).toThrow(`${s.d.store.inboxPath(pane)}:1: `);
 });

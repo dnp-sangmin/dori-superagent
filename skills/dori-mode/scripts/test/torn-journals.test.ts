@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { Reports } from "../src/reports.ts";
 import { withState } from "./fakes.ts";
@@ -29,4 +30,11 @@ test("a checkpoint cut off mid-write costs only itself", () => {
   appendFileSync(journal.path("lane-a"), '{"key":"lane-a","at":"2026');
   journal.write("lane-a", { ...input, step: "after" }, T0 + 1);
   expect(journal.read("lane-a").map((c) => c.step)).toEqual(["before", "after"]);
+});
+
+test("a checkpoint that was whole and is damaged now is an error: its effect may have run", () => {
+  const journal = new Checkpoints(state.dir);
+  mkdirSync(dirname(journal.path("lane-a")), { recursive: true });
+  appendFileSync(journal.path("lane-a"), '{"key":"lane-a","at":"2026}\n');
+  expect(() => journal.read("lane-a")).toThrow(`${journal.path("lane-a")}:1:`);
 });

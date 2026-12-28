@@ -41,7 +41,7 @@ export function readQueue(path: string): QueuedMessage[] {
         return [JSON.parse(l) as QueuedMessage];
       } catch (e) {
         if (skipTorn(path, i, l)) return [];
-        throw e;
+        throw new Error(`${path}:${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
       }
     });
 }
