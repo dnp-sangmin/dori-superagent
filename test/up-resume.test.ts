@@ -60,8 +60,8 @@ describe("dori up --resume", () => {
     reboot();
     await resume();
     expect(d.store.queued(hc("t5")).map((m) => m.text)).toEqual([
-      "while you were away",
       expect.stringContaining("[RESTARTED]"),
+      "while you were away",
     ]);
     expect(d.store.queued(hc("t1"))).toEqual([]);
     // An address used again by another terminal must not be led to the lead.
@@ -88,8 +88,8 @@ describe("dori up --resume", () => {
     expect((await resume()).slice(0, 4)).toEqual([
       "UNSURE lead w1:p2:",
       "UNSURE duty w1:p3:",
-      "KEPT duty-loop w1:p4",
-      "KEPT hourly-loop w1:p5",
+      "UNSURE duty-loop w1:p4:",
+      "UNSURE hourly-loop w1:p5:",
     ]);
     expect(ran().flat()).toEqual([]);
     expect(d.store.roles().lead).toEqual({ runtime: "herdr", id: "w1:p2" });

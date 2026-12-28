@@ -24,5 +24,5 @@ export const setup = (runtime: TerminalKind, alive: (pid: number) => boolean = (
 export const idIn = (command: string | undefined): string | undefined =>
   /--session-id '([0-9a-f-]{36})'/.exec(command ?? "")?.[1];
 export const hc = (id: string): SessionRef => ({ runtime: "hc", id });
-/** What stands in front of a terminal that runs a role; a loop counts as running whatever it is. */
-export const running = { name: "omo", argv: ["omo", "--append-system-prompt", "/p.md"], pid: 7 };
+/** What stands in front of a terminal that runs a role: every role's command line at once. */
+export const running = { name: "omo", argv: ["omo", "--append-system-prompt", "duty", "--interval", "loop"], pid: 7 };

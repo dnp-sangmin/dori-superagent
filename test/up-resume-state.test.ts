@@ -122,7 +122,7 @@ describe("dori up --resume: whose session, whose pane", () => {
   });
 
   test("a role that fails does not keep the others down, and the next run finishes it", async () => {
-    const { d, resume, reboot } = setup("hc");
+    const { w, d, resume, reboot } = setup("hc");
     await resume("/w");
     d.store.enqueue(hc("t1"), { at: 1, from: "cli", text: "waited" });
     reboot();
@@ -130,8 +130,34 @@ describe("dori up --resume: whose session, whose pane", () => {
     const first = await resume();
     expect(first.slice(0, 2)).toEqual(["FAILED lead hc:t5:", "RESUMED duty hc:t6"]);
     free?.();
-    expect((await resume())[0]).toMatch(/ lead hc:t5/);
-    expect(d.store.queued(hc("t5")).map((m) => m.text)).toContain("waited");
+    // The lead is at work by now; it still has to hear that its monitors are gone, once.
+    for (const t of w.hc.terminals.values()) t.foreground = running;
+    expect((await resume())[0]).toBe("KEPT lead hc:t5");
+    const texts = d.store.queued(hc("t5")).map((m) => m.text);
+    expect(texts).toContain("waited");
+    expect(texts.filter((text) => text.startsWith("[RESTARTED]"))).toHaveLength(1);
+  });
+
+  test("a loop whose shell still reads its startup files just after a boot is started once the prompt is there", async () => {
+    const boot: (() => void)[] = [];
+    const { w, resume } = setup("herdr", undefined, async () => boot.shift()?.());
+    await resume("/w");
+    for (const p of w.panes.values()) p.foreground = [running];
+    const loop = w.panes.get("w1:p4")!;
+    loop.status = "shell";
+    loop.ran = [];
+    loop.foreground = [
+      { name: "bash", argv: ["bash"] },
+      { name: "git", argv: ["git", "status"] },
+    ];
+    boot.push(() => (loop.foreground = [{ name: "bash", argv: ["bash"] }]));
+    expect((await resume()).slice(0, 4)).toEqual([
+      "KEPT lead w1:p2",
+      "KEPT duty w1:p3",
+      "RESUMED duty-loop w1:p4",
+      "KEPT hourly-loop w1:p5",
+    ]);
+    expect(loop.ran).toHaveLength(1);
   });
 
   test("roles on two runtimes: one does not get the other's group", async () => {

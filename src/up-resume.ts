@@ -130,10 +130,10 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       const noAnswer = silent.get(own ?? main);
       if (noAnswer !== undefined) return { role, ref: old, did: "unreachable", why: noAnswer };
       const { held, cwd: paneCwd } =
-        old && own ? await heldBy(d, own, old, isAgent, sleep) : { held: { by: "nobody" } as const, cwd: undefined };
+        old && own ? await heldBy(d, own, old, role, sleep) : { held: { by: "nobody" } as const, cwd: undefined };
       const stray = held.by === "reopened" ? held : undefined;
       let ref = old;
-      let did: RoleUp["did"] = stray ? "busy" : isAgent && held.by === "something" ? "unsure" : "kept";
+      let did: RoleUp["did"] = stray ? "busy" : held.by === "something" ? "unsure" : "kept";
       if (!ref || held.by === "nobody" || held.by === "shell" || stray?.idle) {
         // An omo host session is an agent, not a terminal a role's command can be started in.
         const rt = own && own.kind !== "omo-host" ? own : main;
@@ -145,15 +145,21 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         // Written before the agent opens under this id, so a run cut off here still knows it.
         if (session) record(role, session, [old]);
         const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
-        if (ref && held.by === "shell") await rt.start(ref, paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
-        else {
+        // Queued before the steps that can fail: the next run finds the lead at work and would not think of it.
+        const tell = (to: SessionRef): void => {
+          if (role === "lead" && did === "resumed")
+            d.store.enqueue(to, { at: d.now(), from: "dori-up", text: RESTARTED });
+        };
+        if (ref && held.by === "shell") {
+          tell(ref);
+          await rt.start(ref, paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
+        } else {
           ref = old && stray ? await replace(rt, old, stray.pid, spec, command) : await openSession(rt, spec, command);
+          tell(ref);
           if (session) record(role, session, [old, ref]);
           await settleIn(role, session, old, ref);
         }
         await leavesPrompt(rt, ref, sleep);
-        if (role === "lead" && did === "resumed")
-          d.store.enqueue(ref, { at: d.now(), from: "dori-up", text: RESTARTED });
       }
       opened[role] = grouped(d, ref);
       return { role, ref, did };

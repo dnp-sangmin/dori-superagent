@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import type { Deps } from "./harness.ts";
 import { interactiveShellInFront } from "./runtime/foreground.ts";
 import type { ForegroundProcess, Probe, SessionRef, SessionRuntime } from "./runtime/types.ts";
+import type { Role } from "./store-types.ts";
 
 /**
  * What a role's old terminal holds. `reopened`: herdr's server reopens an agent by itself when it comes back, as
@@ -12,8 +13,13 @@ export type Held =
   | { readonly by: "nobody" | "role" | "shell" | "something" }
   | { readonly by: "reopened"; readonly session: string; readonly pid: number | undefined; readonly idle: boolean };
 
-const isRole = (probe: Probe): boolean =>
-  probe.foreground?.some(({ argv }) => argv.includes("--append-system-prompt")) === true;
+/** The command line `dori up` gives each role. */
+const RUNS: Readonly<Record<Role, (argv: readonly string[]) => boolean>> = {
+  lead: (argv) => argv.includes("--append-system-prompt"),
+  duty: (argv) => argv.includes("--append-system-prompt"),
+  "duty-loop": (argv) => argv.includes("duty") && argv.includes("--interval"),
+  "hourly-loop": (argv) => argv.at(-1) === "loop",
+};
 
 function reopened({ foreground, status }: Probe): Extract<Held, { by: "reopened" }> | undefined {
   for (const { argv, pid } of foreground ?? []) {
@@ -54,25 +60,32 @@ const SETTLE_S = 15;
 
 /**
  * Right after herdr's server starts, a pane is listed before its process can be named, then shows a shell, then
- * whatever starts the agent. Until it holds the role or an idle reopened agent it gets a moment to settle.
+ * whatever starts the agent, and a shell may still be running its own startup files. Until it holds the role or an idle
+ * reopened agent it gets a moment to settle. herdr starts no loop, so for one a prompt seen twice in a row will stay.
  */
 export async function heldBy(
   d: Deps,
   rt: SessionRuntime,
   ref: SessionRef,
-  isAgent: boolean,
+  role: Role,
   sleep: (ms: number) => Promise<void>,
 ): Promise<{ held: Held; cwd: string | undefined }> {
-  const settled = (p: Probe): boolean =>
-    p.status === "gone" || (isAgent ? isRole(p) || reopened(p)?.idle === true : Boolean(p.foreground?.length));
+  const isAgent = role === "lead" || role === "duty";
+  const isRole = (p: Probe): boolean => p.foreground?.some(({ argv }) => RUNS[role](argv)) === true;
+  const prompt = (p: Probe): boolean =>
+    p.foreground !== undefined && p.foreground.length > 0 && p.foreground.every(atPrompt);
   let probe = await rt.probe(ref);
-  for (let i = 0; ref.runtime === "herdr" && i < SETTLE_S && !settled(probe); i++) {
+  for (let i = 0, before = false; ref.runtime === "herdr" && i < SETTLE_S; i++) {
+    if (probe.status === "gone" || isRole(probe) || (isAgent && reopened(probe)?.idle)) break;
+    const now = !isAgent && prompt(probe);
+    if (now && before) break;
+    before = now;
     await sleep(1_000);
     probe = await rt.probe(ref);
   }
   const cwd = probe.cwd;
   if (probe.status === "gone") return { held: { by: "nobody" }, cwd };
-  if (isAgent && isRole(probe)) return { held: { by: "role" }, cwd };
+  if (isRole(probe)) return { held: { by: "role" }, cwd };
   const stray = isAgent && ref.runtime === "herdr" ? reopened(probe) : undefined;
   if (stray) return { held: stray, cwd };
   return { held: { by: (await bareShell(d, ref, probe)) ? "shell" : "something" }, cwd };
