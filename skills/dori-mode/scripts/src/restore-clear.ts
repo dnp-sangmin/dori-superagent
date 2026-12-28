@@ -6,16 +6,33 @@ import { CLOSABLE, installed, isBare, type Placed, processes, runningAs } from "
 import type { ChosenRuntimes } from "./run.ts";
 import { resolveSession } from "./session-id.ts";
 
+const POLL_MS = 2_000;
+const TURN_TRIES = 15;
+
+/**
+ * An omo that herdr brought back starts its monitors again and is told of them, so one that was idle a moment ago is
+ * often in a turn of a few seconds. Half a minute is given for it to end; a longer turn is work, and is not cut off.
+ */
+const turnOver = async ({ clock }: FlowDeps, rts: ChosenRuntimes, ref: SessionRef): Promise<void> => {
+  for (let i = 0; ; i++) {
+    const { status } = await rts.for(ref).probe(ref);
+    if (CLOSABLE.has(status)) return;
+    if (i >= TURN_TRIES) throw new Error(`BARE in ${formatRef(ref)} and ${status} by now; left alone`);
+    await clock.sleep(POLL_MS);
+  }
+};
+
 /**
  * herdr keeps pane ids over a restart and brings the agents back one after another. So the lane's old pane is closed
  * before its session is opened, whether the bare omo is in it already or only a shell. Other runtimes hand old ids out
  * again, so there an old id proves nothing and is not touched.
  */
 export const clearOld = async (
-  { run, config, registry }: FlowDeps,
+  deps: FlowDeps,
   rts: ChosenRuntimes,
   { lane, ref: old, session }: Placed,
 ): Promise<void> => {
+  const { run, config, registry } = deps;
   const seen = await rts
     .for(old)
     .probe(old)
@@ -47,9 +64,8 @@ export const clearOld = async (
     if (bare) throw new Error(`its session runs in ${formatRef(old)}, which is also the lead's or another lane's`);
     return;
   }
-  if (bare && !CLOSABLE.has(seen.status))
-    throw new Error(`BARE in ${formatRef(old)} and ${seen.status} by now; left alone`);
-  const second = bare ? runningAs(table, lane, session, hit.pid) : undefined;
+  if (bare && !CLOSABLE.has(seen.status)) await turnOver(deps, rts, old);
+  const second = bare ? runningAs(await processes(run), lane, session, hit.pid) : undefined;
   if (second) throw new Error(`ELSEWHERE by now, as pid ${second.pid}; the omo in ${formatRef(old)} is left alone`);
   // A foreground that could not be read counts as a shell in front elsewhere; it is no leave to close a pane.
   if (!bare && !(seen.shellInFront && seen.foreground !== undefined))

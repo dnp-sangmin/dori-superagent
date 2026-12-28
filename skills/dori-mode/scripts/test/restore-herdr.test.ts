@@ -148,3 +148,21 @@ test("a bare omo whose session is kept in another folder than the lane's is not 
   expect(r.lines[0]).toStartWith("WRONG_FOLDER lane-1 is recorded in /repo");
   expect(done(w, "close")).toEqual([]);
 });
+
+test("a bare omo that is in a short turn when its pane is to be closed is waited for", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const pane = { id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}`, status: "idle" };
+  const d = herdr(w, [pane]);
+  const run: typeof d.run = async (argv, opts) => {
+    // The turn starts while the new terminal is being made.
+    if (argv[2] === "create") pane.status = "working";
+    return d.run(argv, opts);
+  };
+  let waited = 0;
+  const sleep = async () => {
+    if (pane.status === "working" && ++waited === 3) pane.status = "done";
+  };
+  const r = await restoreLanes({ ...d, run, clock: { ...d.clock, sleep } });
+  expect(r).toEqual({ exitCode: 0, lines: ["WOKEN lane-1 herdr:w1:p51"] });
+  expect(done(w, "close")).toEqual(["w1:p1"]);
+});
