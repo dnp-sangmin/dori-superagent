@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { withState } from "./fakes.ts";
+import { leadIdle, settledBy } from "../src/cli-right.ts";
+import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
 beforeEach(() => {
@@ -29,22 +30,27 @@ const machine = (name: "old" | "next", answerRight: unknown = "required") => {
   const home = join(state.dir, name);
   const config = join(state.dir, `${name}.json`);
   writeFileSync(config, JSON.stringify({ answerRight, stateDir: home }));
-  return async (...args: string[]) => {
+  return Object.assign(ran, { start });
+  function start(...args: string[]) {
     const cli = join(import.meta.dir, "../src/cli.ts");
-    const proc = Bun.spawn([process.execPath, "--preload", join(state.dir, "slack.ts"), cli, ...args], {
+    return Bun.spawn([process.execPath, "--preload", join(state.dir, "slack.ts"), cli, ...args], {
       env: {
         PATH: process.env["PATH"],
         HOME: home,
         DORI_CONFIG: config,
         DORI_SLACK_TOKEN: "xoxb-fake",
+        DORI_SLACK_COOKIE: "made-up",
         DORI_MACHINE_ID: (name === "old" ? "a" : "b").repeat(32),
       },
       stdout: "pipe",
       stderr: "pipe",
     });
+  }
+  async function ran(...args: string[]) {
+    const proc = start(...args);
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code: await proc.exited, said: (out + err).trim() };
-  };
+  }
 };
 const post = ["send", "slack", "--to", "C1", "--text", "hello"];
 
@@ -80,6 +86,8 @@ test("the right goes from one machine to the other through the file", async () =
   expect((await old("right", "give", "my-server", "--lead-idle")).said).toContain("not a machine name");
   expect((await old("right", "give", name)).said).toContain("no leadPane");
   expect((await old("right", "give", name, "--lead-idle", "--wait", "Infinity")).said).toContain("must be a number");
+  expect((await old("right", "give", name, "--lead-idle")).said).toContain("NOT_YET reading has stopped");
+  expect((await old("inbound", "slack")).said).toContain("INBOUND_PAUSED");
   const given = await old("right", "give", name, "--lead-idle");
   const file = /(\S+\.json)/.exec(given.said)?.[1] ?? "";
   expect((await old(...post)).said).toContain(`it went to ${name}`);
@@ -92,4 +100,26 @@ test("a setting that is not understood stops the command, it does not switch the
   const result = await machine("old", true)(...post);
   expect([result.code, calls()]).toEqual([1, []]);
   expect(result.said).toContain("invalid answerRight");
+});
+
+test("presence on a machine without the right opens nothing and says so", async () => {
+  const proc = machine("next").start("presence", "slack");
+  let said = "";
+  for await (const chunk of proc.stdout) {
+    said += new TextDecoder().decode(chunk);
+    if (said.includes("PRESENCE slack")) break;
+  }
+  proc.kill();
+  expect(said).toContain("PRESENCE slack waiting: this machine does not answer");
+  expect(calls()).toEqual([]);
+});
+
+test("the hand-over waits for the lead's own pane", async () => {
+  const world = newWorld();
+  world.panes.push({ pane_id: "w2:p1", workspace_id: "w2", agent: "omo", agent_status: "working" });
+  const deps = depsFor(world, fakeClock(0), state.dir, { leadPane: "w2:p1" });
+  const settled = settledBy(leadIdle({ config: deps.config, deps }), deps.clock);
+  expect(await settled()).toBe(false);
+  for (const pane of world.panes) pane.agent_status = "idle";
+  expect(await settled()).toBe(true);
 });

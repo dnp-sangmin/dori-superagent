@@ -35,6 +35,11 @@ export type InboundOptions = SlackIdentity & {
    * reads them again. Without it the poll marks them itself.
    */
   readonly afterPrint?: (mark: () => Promise<void>) => void;
+  /**
+   * Prints a reply of the threads view once, though Slack may list it as unread for longer: when another machine takes
+   * over, what this one has answered must not look new there.
+   */
+  readonly viewOnce?: boolean;
 };
 
 /**
@@ -128,6 +133,8 @@ export const pollSlackInbound = async (
   };
   const gone: LedgerThread[] = [];
 
+  const kept = await ledger.list();
+  const place = new Map(opts.viewOnce ? kept.map((t) => [`${t.channel}:${t.rootTs}`, t.seenTs]) : []);
   const limit = opts.threadsViewLimit ?? 20;
   const view = (await userTokenOnly(
     slack,
@@ -143,14 +150,17 @@ export const pollSlackInbound = async (
     if (!channel) continue;
     for (const m of t.unread_replies ?? []) {
       if (!m.ts || !fromOthers(m)) continue;
+      const last = place.get(`${channel}:${m.thread_ts}`);
+      if (last !== undefined && !tsAfter(m.ts, last)) continue;
       add({ source: "threads-view", channel, ts: m.ts, threadTs: m.thread_ts, user: m.user, text: m.text });
       if (m.thread_ts) saw(channel, m.thread_ts, m.ts);
     }
   }
 
-  for (const kept of await ledger.list()) {
-    const shown = read.get(`${kept.channel}:${kept.rootTs}`)?.seenTs;
-    const t = shown !== undefined && tsAfter(shown, kept.seenTs) ? { ...kept, seenTs: shown } : kept;
+  for (const own of kept) {
+    if (own.viewed) continue;
+    const shown = read.get(`${own.channel}:${own.rootTs}`)?.seenTs;
+    const t = shown !== undefined && tsAfter(shown, own.seenTs) ? { ...own, seenTs: shown } : own;
     let r: { messages?: readonly Msg[] };
     try {
       r = (await slack.call("conversations.replies", {
@@ -195,7 +205,10 @@ export const pollSlackInbound = async (
   }
   const mark = async (): Promise<void> => {
     try {
-      for (const t of read.values()) await ledger.markSeen(t.channel, t.rootTs, t.seenTs);
+      for (const t of read.values()) {
+        if (opts.viewOnce) await ledger.keepPlace(t.channel, t.rootTs, t.seenTs);
+        await ledger.markSeen(t.channel, t.rootTs, t.seenTs);
+      }
       for (const t of gone) await ledger.forget(t.channel, t.rootTs);
     } catch (e) {
       opts.warn?.(

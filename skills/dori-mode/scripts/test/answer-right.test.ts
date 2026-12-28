@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AnswerRight, machineName } from "../src/answer-right.ts";
+import { AnswerRight } from "../src/answer-right.ts";
 import { settledBy } from "../src/cli-right.ts";
+import { machineName } from "../src/machine-name.ts";
 import type { Http } from "../src/messenger/http.ts";
 import { Slack } from "../src/messenger/slack.ts";
 import type { Clock } from "../src/run.ts";
@@ -190,4 +191,21 @@ test("the lead has finished only when two looks in a row find it idle", async ()
   expect(await looks(false, true)).toEqual([false, 1]);
   expect(await looks(true, false)).toEqual([false, 0]);
   expect(await looks(true, true)).toEqual([true, 0]);
+});
+
+test("when a person looks, the reading stops first and the word counts only while it has", async () => {
+  let now = 0;
+  const giver = on("old", { ...clock, now: () => now });
+  const looked = () => giver.give("next", "a person looks", 1000);
+  const printed = Promise.withResolvers<void>();
+  const polling = giver.read(() => printed.promise);
+  const first = looked();
+  printed.resolve(); // the last poll prints a reply while the person has already looked
+  await polling;
+  await expect(first).rejects.toThrow("NOT_YET reading has stopped for 61 seconds");
+  expect([await giver.read(async () => {}), old.holds()]).toEqual(["handing over", true]);
+  now = 61_000; // too late: reading has gone on
+  await expect(looked()).rejects.toThrow("NOT_YET");
+  expect((await looked()).to).toBe("next");
+  expect(old.holds()).toBe(false);
 });

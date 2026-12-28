@@ -1,20 +1,12 @@
 /** dori right: which machine may answer, and handing that over. */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { AnswerRight, type Handover, machineName } from "./answer-right.ts";
+import { AnswerRight, type Handover } from "./answer-right.ts";
 import { type Cli, type Command, die } from "./cli-context.ts";
 import type { DoriConfig } from "./config.ts";
+import { machineId, machineName } from "./machine-name.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
-
-const machineId = (): string => {
-  const given = process.env["DORI_MACHINE_ID"];
-  if (given) return given;
-  const file = "/etc/machine-id"; // a container often has none
-  if (process.platform === "linux") return existsSync(file) ? readFileSync(file, "utf8") : "";
-  const out = Bun.spawnSync(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]).stdout.toString();
-  return /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1] ?? "";
-};
 
 /** The right this machine must hold before it writes; undefined when the config does not ask for one. */
 export const answerRight = (config: DoriConfig, clock: Clock = realClock): AnswerRight | undefined =>
@@ -29,7 +21,7 @@ export const settledBy = (idle: () => Promise<boolean>, clock: Clock) => async (
   return first && (await idle());
 };
 
-const leadIdle = ({ config, deps }: Cli) => {
+export const leadIdle = ({ config, deps }: Pick<Cli, "config" | "deps">) => {
   const lead = runtimesOf(deps).lead;
   return async () => {
     const { status } = await lead.probe({ runtime: lead.kind, id: config.leadPane });
@@ -51,11 +43,9 @@ export const right: Command = async (cli) => {
   } else if (verb === "give") {
     const to = target ?? die("usage: dori right give <machine> (the other machine prints its name with: dori right)");
     if (!config.leadPane && !values["lead-idle"])
-      die(
-        "no leadPane in the config: look at the lead yourself, and pass --lead-idle once it has answered everything it read",
-      );
+      die("no leadPane in the config, so you have to look at the lead yourself: pass --lead-idle, and do what it says");
     if (!/^[0-9a-f]{12}$/.test(to)) die(`${to} is not a machine name: \`dori right\` on the other machine prints it`);
-    const settled = values["lead-idle"] ? async () => true : settledBy(leadIdle(cli), realClock);
+    const settled = values["lead-idle"] ? "a person looks" : settledBy(leadIdle(cli), cli.deps.clock);
     const wait = Number(opt("wait") ?? 300);
     if (!(wait >= 0 && Number.isFinite(wait))) die("--wait must be a number of seconds");
     const handover = await held.give(to, settled, wait * 1000);

@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { replaceDurably } from "./durable-file.ts";
 import { type Flock, loadFlock } from "./heavy-lock.ts";
 import { MessengerError } from "./messenger/http.ts";
 import type { LedgerThread } from "./messenger/thread-ledger.ts";
@@ -14,7 +14,12 @@ type State = {
   readonly to?: string;
   /** Reading has stopped for a hand-over until this time; after it, reading goes on by itself. */
   readonly closingUntil?: number;
+  /** The last poll before that stop is over too, so nothing new reaches the lead. */
+  readonly quiet?: true;
 };
+
+/** Says whether the lead has answered everything it read; "a person looks" when nothing here can tell. */
+export type Settled = (() => Promise<boolean>) | "a person looks";
 
 /** What one machine hands the next: the right itself, and how far every followed thread was read. */
 export type Handover = { readonly to: string; readonly epoch: number; readonly threads: readonly LedgerThread[] };
@@ -32,24 +37,6 @@ const LOCK_SH = 1,
   LOCK_EX = 2,
   LOCK_NB = 4;
 
-const flush = (path: string): void => {
-  const fd = openSync(path, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-};
-
-/** A name for this machine that a copied home folder does not carry along. */
-export const machineName = (id: string): string => {
-  if (!/^[0-9a-f-]{32,36}$/i.test(id.trim()))
-    throw new AnswerRightError(
-      "this machine has no id of its own, so it cannot hold the answer right: set DORI_MACHINE_ID to 32 random hex digits that no other machine has",
-    );
-  return createHash("sha256").update(id.trim().toLowerCase()).digest("hex").slice(0, 12);
-};
-
 /**
  * Two machines that run the same Dori must never both answer. One of them holds the right to write; the other only
  * waits. The right moves by hand: it leaves one machine before the other gets it, so a hand-over cut off anywhere
@@ -64,16 +51,27 @@ export class AnswerRight {
     private readonly flock: Flock = loadFlock(),
   ) {}
 
-  /** An unreadable file throws, which refuses the write that asked. */
+  /** An unreadable file refuses the write that asked. */
   state(): State {
     let text: string;
     try {
       text = readFileSync(join(this.stateDir, "answer-right.json"), "utf8");
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return { holder: null, epoch: 0 };
-      throw e;
+      throw this.unusable(e);
     }
-    return JSON.parse(text) as State;
+    try {
+      return JSON.parse(text) as State;
+    } catch (e) {
+      throw this.unusable(e);
+    }
+  }
+
+  private unusable(e: unknown): AnswerRightError {
+    const why = e instanceof Error ? e.message : String(e);
+    return new AnswerRightError(
+      `NO_ANSWER_RIGHT nothing was sent: the answer right in ${this.stateDir} is unusable: ${why}`,
+    );
   }
 
   holds(): boolean {
@@ -87,21 +85,10 @@ export class AnswerRight {
   private async update(next: (now: State) => State): Promise<State> {
     const change = () => {
       const state = next(this.state());
-      this.replace("answer-right.json", state);
+      replaceDurably(join(this.stateDir, "answer-right.json"), state);
       return state;
     };
     return this.locked("state", LOCK_EX, change, SHORT_WAIT);
-  }
-
-  /** On the disk before it returns: a right given away must not come back with the power. */
-  private replace(name: string, value: unknown): void {
-    mkdirSync(this.stateDir, { recursive: true });
-    const path = join(this.stateDir, name);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value));
-    flush(tmp);
-    renameSync(tmp, path);
-    flush(this.stateDir);
   }
 
   /**
@@ -109,8 +96,13 @@ export class AnswerRight {
    * holder never keeps it.
    */
   private async locked<T>(what: string, mode: number, section: () => T | Promise<T>, tries = Infinity): Promise<T> {
-    mkdirSync(this.stateDir, { recursive: true });
-    const fd = openSync(join(this.stateDir, `answer-right.${what}.lock`), "a");
+    let fd: number;
+    try {
+      mkdirSync(this.stateDir, { recursive: true });
+      fd = openSync(join(this.stateDir, `answer-right.${what}.lock`), "a");
+    } catch (e) {
+      throw this.unusable(e);
+    }
     try {
       for (let left = tries; this.flock(fd, mode | LOCK_NB) !== 0; left--) {
         if (left <= 1)
@@ -156,14 +148,15 @@ export class AnswerRight {
   /**
    * Gives the right away. Reading stops first, then the lead finishes what it has read (`settled`), then writing stops,
    * and only then is there something to hand over. Called again after a cut-off, it goes on where it was. `settled`
-   * takes its own time between two looks.
+   * takes its own time between two looks. When a person looks, the first call only stops the reading, and the second
+   * one, while that lasts, is their word: a look before the last poll was over could miss what it printed.
    */
-  async give(to: string, settled: () => Promise<boolean>, waitMs: number): Promise<Handover> {
+  async give(to: string, settled: Settled, waitMs: number): Promise<Handover> {
     if (to === this.machine) throw new AnswerRightError("the right cannot be given to this same machine");
     return this.locked("give", LOCK_EX, () => this.giveAlone(to, settled, waitMs), 1);
   }
 
-  private async giveAlone(to: string, settled: () => Promise<boolean>, waitMs: number): Promise<Handover> {
+  private async giveAlone(to: string, settled: Settled, waitMs: number): Promise<Handover> {
     const now = this.state();
     if (now.holder === null && now.to === undefined) throw new AnswerRightError("this machine never held the right");
     if (now.holder === null && now.to !== to)
@@ -175,7 +168,7 @@ export class AnswerRight {
     return this.locked("write", LOCK_EX, () => ({ to, epoch: this.state().epoch, threads: this.threads() }));
   }
 
-  private async stopAnswering(from: State, to: string, settled: () => Promise<boolean>, waitMs: number): Promise<void> {
+  private async stopAnswering(from: State, to: string, settled: Settled, waitMs: number): Promise<void> {
     let mine = from;
     const change = async (next: State) => {
       mine = await this.update((now) => {
@@ -185,12 +178,19 @@ export class AnswerRight {
       });
     };
     const held = { holder: this.machine, epoch: from.epoch };
-    const pause = () => change({ ...held, closingUntil: this.clock.now() + waitMs + 60_000 });
-    await pause();
+    const pause = (quiet: { quiet?: true }) =>
+      change({ ...held, closingUntil: this.clock.now() + waitMs + 60_000, ...quiet });
+    await pause({});
+    // Asked only now that the new pause is written: no poll can have started in between.
+    const wasQuiet = from.quiet === true && this.clock.now() < (from.closingUntil ?? 0);
     await this.locked("read", LOCK_EX, () => {}); // the poll that was running has printed what it read
-    await pause(); // that may have taken minutes, and the lead gets its whole time
+    await pause({ quiet: true }); // that may have taken minutes, and the lead gets its whole time
+    if (settled === "a person looks" && !wasQuiet)
+      throw new AnswerRightError(
+        `NOT_YET reading has stopped for ${Math.round(waitMs / 1000) + 60} seconds: look at the lead, and run the same command again once it has answered everything it read`,
+      );
     const deadline = this.clock.now() + waitMs;
-    while (!(await settled())) {
+    while (settled !== "a person looks" && !(await settled())) {
       if (this.clock.now() < deadline) continue;
       await change(held);
       throw new AnswerRightError(
@@ -220,7 +220,7 @@ export class AnswerRight {
       if (mine.holder === this.machine && mine.epoch === epoch) return mine;
       if (mine.epoch >= epoch) throw new AnswerRightError("this hand-over is an old one: the right has moved since");
       // The threads first: a machine that may answer but reads from an old place would answer twice.
-      this.replace("slack-threads.json", threads);
+      replaceDurably(join(this.stateDir, "slack-threads.json"), threads);
       return { holder: this.machine, epoch };
     });
   }

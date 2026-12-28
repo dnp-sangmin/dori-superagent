@@ -5,7 +5,13 @@ import { underLock } from "../heavy-lock.ts";
 
 export const tsAfter = (a: string, b: string): boolean => Number(a) > Number(b);
 
-export type LedgerThread = { readonly channel: string; readonly rootTs: string; readonly seenTs: string };
+export type LedgerThread = {
+  readonly channel: string;
+  readonly rootTs: string;
+  readonly seenTs: string;
+  /** Only its place is kept, for the threads view: Dori has not written there, so nobody asks Slack for its replies. */
+  readonly viewed?: true;
+};
 
 /** A write takes milliseconds. A file system that refuses flock, or a suspended holder, must not hang a sender. */
 const LOCK_WAIT_MS = 5_000;
@@ -36,6 +42,7 @@ export class ThreadLedger {
       const k = this.key(t.channel, t.rootTs);
       const mine = this.threads.get(k);
       if (!mine || tsAfter(t.seenTs, mine.seenTs)) this.threads.set(k, t);
+      else if (mine.viewed && !t.viewed) this.threads.set(k, { ...t, seenTs: mine.seenTs });
     }
   }
 
@@ -71,8 +78,19 @@ export class ThreadLedger {
     await this.exclusively(async () => {
       const k = this.key(channel, rootTs);
       // Our own post is no proof that the replies before it were read: a followed thread keeps its place.
+      const kept = this.threads.get(k);
+      if (kept && !kept.viewed) return;
+      this.threads.set(k, { channel, rootTs, seenTs: kept?.seenTs ?? postedTs });
+      await this.save();
+    });
+  }
+
+  /** Keeps the place of a thread that was only seen in the threads view. */
+  async keepPlace(channel: string, rootTs: string, ts: string): Promise<void> {
+    await this.exclusively(async () => {
+      const k = this.key(channel, rootTs);
       if (this.threads.has(k)) return;
-      this.threads.set(k, { channel, rootTs, seenTs: postedTs });
+      this.threads.set(k, { channel, rootTs, seenTs: ts, viewed: true });
       await this.save();
     });
   }

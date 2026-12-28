@@ -179,7 +179,7 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
       mark = m;
     };
     writeInbound(
-      await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint }),
+      await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint, viewOnce: right !== undefined }),
       (line) => console.log(line),
       restTo ? (text) => appendFileSync(restTo, text) : undefined,
     );
