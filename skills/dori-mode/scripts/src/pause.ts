@@ -1,5 +1,6 @@
 import { AGENT_SESSION_KINDS, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
+import { GO_ON } from "./nudge.ts";
 import { stoppedByProvider } from "./reports.ts";
 import { runtimesOf } from "./run.ts";
 import { readScreen, sendVerified, statusLookup } from "./sessions.ts";
@@ -71,7 +72,7 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   // The goal first: stopping the running turn must not hand off to a goal continuation. sendVerified delivers it under
   // the status it reads, so a working agent gets it as queued input ("working"), an idle one under "idle".
   const goal = await goalCommand(deps, ref, "/goal pause", PAUSED_SHOWN, "paused");
-  // Nothing but freshness starts a stopped lane, and freshness leaves a paused one alone.
+  // No turn runs in a stopped lane and freshness leaves a paused one alone; what else may start it, checkPausedLane reports.
   if (goal !== "confirmed" && goal !== "stopped")
     return { lane, lines: [`PAUSE_UNVERIFIED ${lane.key} /goal pause ${goal}; lane left ${status}`], code: 3 };
   const at = new Date(deps.clock.now()).toISOString();
@@ -87,7 +88,7 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   return {
     lane: paused,
     lines: [
-      `PAUSED ${lane.key} ${goal === "stopped" ? "its model provider had stopped it" : "goal paused"}${running ? ", running turn interrupted" : ""}`,
+      `PAUSED ${lane.key} ${goal === "stopped" ? "its model provider had stopped it, goal pause not confirmed" : "goal paused"}${running ? ", running turn interrupted" : ""}`,
     ],
     code: 0,
   };
@@ -100,13 +101,18 @@ export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Prom
   if (!ref)
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} has no pane, so its goal cannot be resumed`], code: 3 };
   const goal = await goalCommand(deps, ref, "/goal resume", RESUMED_SHOWN, "active");
-  // A stopped lane needs no goal to go on: the next freshness sweep wakes it.
   if (goal !== "confirmed" && goal !== "stopped")
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} /goal resume ${goal}; lane left paused`], code: 3 };
+  // Freshness wakes only some of the lanes that can be paused, so a stopped one is told here to go on.
+  const told =
+    goal === "stopped" ? await sendVerified(runtimesOf(deps), deps.clock, ref, GO_ON, "any", true) : undefined;
+  if (told === "failed")
+    return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} refused the text; lane left paused`], code: 3 };
   const now = deps.clock.now();
   // Quiet time starts again at the resume: a long pause must not turn into an instant nudge.
   const resumed = withStatus(lane, beforePause(lane), note, new Date(now).toISOString(), {
     lastReplyAt: now,
+    ...(goal === "stopped" ? { lastWakeAt: now } : {}),
     pausedFrom: undefined,
     pausedSeenWorking: undefined,
     lastFreshnessNote: undefined,
@@ -115,7 +121,7 @@ export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Prom
   return {
     lane: resumed,
     lines: [
-      `RESUMED ${lane.key} as ${statusOf(resumed)}, ${goal === "stopped" ? "freshness wakes it" : "goal resumed"}`,
+      `RESUMED ${lane.key} as ${statusOf(resumed)}, ${goal === "stopped" ? `told to go on, delivery ${told}` : "goal resumed"}`,
     ],
     code: 0,
   };

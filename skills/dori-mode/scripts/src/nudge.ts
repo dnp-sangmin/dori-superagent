@@ -7,14 +7,18 @@ import { readScreen, sendVerified } from "./sessions.ts";
 
 type Ref = Parameters<typeof sendVerified>[2];
 /** Undefined when the pane cannot be read: one lane whose pane is gone must not end the sweep of the others. */
-const screenOf = async (deps: FlowDeps, ref: Ref): Promise<string | undefined> => {
+export const screenOf = async (deps: FlowDeps, ref: Ref, lines?: number): Promise<string | undefined> => {
   try {
-    return await readScreen(runtimesOf(deps), ref);
+    return await readScreen(runtimesOf(deps), ref, lines);
   } catch (e) {
     console.error(`freshness ${ref.id}: ${e instanceof Error ? e.message : String(e)}`);
     return undefined;
   }
 };
+
+/** What a lane that its model provider stopped is told. */
+export const GO_ON =
+  "[LEAD] the model provider failed and your turn ended there. Go on where you stopped. This lifts no hold and gives no approval.";
 
 type Sweep = { readonly deps: FlowDeps; readonly ref: Ref; readonly now: number; readonly acts: SweepAct[] };
 
@@ -42,7 +46,8 @@ export const nudgeSilent = async (
     const detail = `${silentMin} min silent and not nudged: unsent text stands in its input`;
     acts.push({ kind: "warning", lane: lane.key, detail });
   } else acts.push({ kind: "nudged", lane: lane.key, detail: `${silentMin} min silent, delivery ${delivery}` });
-  return lane;
+  // Typing takes seconds, and the lane may have been paused in them.
+  return statusOf(lane) === statusOf(record) ? lane : null;
 };
 
 /** Tells a lane that its model provider stopped to go on, at most once per nudgeAfterMin; one not typed is tried again. */
@@ -53,10 +58,8 @@ export const wakeLane = async ({ deps, ref, now, acts }: Sweep, record: Lane): P
   if (screen === undefined || !stoppedByProvider(screen)) return;
   const open = await deps.registry.read(record.key);
   if (!open || statusOf(open) !== "working") return;
-  const text =
-    "[LEAD] the model provider failed and your turn ended there. Go on where you stopped. This lifts no hold and gives no approval.";
   // omo reports such a stop as an error or a block, which hc types into only by force. The screen has shown an empty input.
-  const delivery = await sendVerified(runtimesOf(deps), deps.clock, ref, text, "any", true);
+  const delivery = await sendVerified(runtimesOf(deps), deps.clock, ref, GO_ON, "any", true);
   if (delivery === "failed") return;
   const latest = await deps.registry.read(record.key);
   if (latest) await deps.registry.write({ ...latest, lastWakeAt: now });

@@ -1,26 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { freshnessTick } from "../src/freshness.ts";
-import { pauseLane, resumeLane } from "../src/pause.ts";
+import { pauseLane } from "../src/pause.ts";
 import { Reports } from "../src/reports.ts";
-import type { Lane } from "../src/registry.ts";
-import type { Runner } from "../src/run.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 import { hcTerm } from "./hc-runner.ts";
-
-const T0 = Date.parse("2026-01-01T12:00:00Z");
-const MIN = 60_000;
-
-const lane: Lane = {
-  key: "report-lane",
-  title: "reports",
-  thread: "chat:team/1",
-  sessionRef: { runtime: "hc", id: "t7" },
-  brief: "/b.md",
-  done: "file /done.md",
-  openedAt: new Date(T0).toISOString(),
-  reportProtocol: "jsonl-v1",
-  status: "working",
-};
+import { CAP, CAPPED, FAILED, MIN, PROVIDER_FAILED, T0, box, lane } from "./stopped-lane.ts";
 
 let state: ReturnType<typeof withState>;
 let reports: Reports;
@@ -31,15 +15,6 @@ beforeEach(() => {
 });
 
 afterEach(() => state.done());
-
-const PROVIDER_FAILED =
-  " The model provider could not complete the request after 5 retries (network error).\n Cache hit 0.0%, 0.0s\n";
-const CAPPED = " Warning: Goal continuation blocked: continuation cap reached. Send any message to resume.\n";
-/** omo's input box with what is typed in it, and the last line of the footer under it. */
-const box = (typed: string, footer: string): string =>
-  `${"─".repeat(20)}\n❯ ${typed}\n${"─".repeat(20)}\n/tmp/w • 5.4K/200K\n${footer}\n`;
-const FAILED = "failed · provider_error";
-const CAP = "Goal blocked: continuation cap reached waiting_human · goal_blocked";
 
 /** One sweep every 5 minutes for 85, idle first: a person who types comes to a lane that has already stopped. */
 const wakes = async (screen: string, status: string): Promise<string[][]> => {
@@ -172,47 +147,4 @@ test.each([
   const paused = await pauseLane(deps, lane, "wait");
   expect(paused.code).toBe(3);
   expect((await deps.registry.read(lane.key))?.status).toBe("working");
-});
-
-test("a paused stopped lane is resumed on the owner's word, and the next sweep wakes it", async () => {
-  reports.report(lane.key, "milestone", "started", T0);
-  const world = newWorld();
-  world.terminals = { t7: hcTerm({ status: { state: "error" }, screen: PROVIDER_FAILED + box("", FAILED) }) };
-  const clock = fakeClock(T0);
-  const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20 });
-  await deps.registry.write(lane);
-  const { lane: held } = await pauseLane(deps, lane, "wait");
-  expect((await resumeLane(deps, held, "go on")).code).toBe(0);
-  world.calls.splice(0);
-  for (const min of [25, 30]) {
-    clock.at = T0 + min * MIN;
-    await freshnessTick(deps, "/home/test");
-  }
-  expect(world.calls.filter((c) => c.includes("send")).map((c) => c.at(-1))).toEqual([
-    expect.stringContaining("Go on"),
-  ]);
-});
-
-test.each([
-  ["a lane to be nudged", box("", "done")],
-  ["a lane to be woken", PROVIDER_FAILED + box("", FAILED)],
-])("%s that is paused while its pane is read stays paused: nothing is typed or posted", async (_name, screen) => {
-  reports.report(lane.key, "milestone", "started", T0);
-  const world = newWorld();
-  world.terminals = { t7: hcTerm({ status: { state: "error" }, screen: "❯ " }) };
-  const clock = fakeClock(T0);
-  const hooks = { threadReply: ["notify", "{thread}", "{text}"] };
-  const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20, postAfterMin: 20, hooks });
-  await deps.registry.write({ ...lane, lastWakeAt: T0 - 60 * MIN });
-  let reads = 0;
-  const run: Runner = async (argv, opts) => {
-    // The sweep reads the pane once at its start and once more right before it types.
-    if (argv.includes("read") && ++reads % 2 === 0) await deps.registry.write({ ...lane, status: "paused" });
-    return deps.run(argv, opts);
-  };
-  world.terminals = { t7: hcTerm({ status: { state: "error" }, screen }) };
-  clock.at = T0 + 25 * MIN;
-  await freshnessTick({ ...deps, run }, "/home/test");
-  expect((await deps.registry.read(lane.key))?.status).toBe("paused");
-  expect(world.calls.filter((c) => c.includes("send") || c[0] === "notify")).toEqual([]);
 });

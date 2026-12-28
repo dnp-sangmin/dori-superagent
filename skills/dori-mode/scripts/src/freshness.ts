@@ -3,9 +3,9 @@ import { existsSync } from "node:fs";
 import { fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { checkPausedLane } from "./pause.ts";
-import { nudgeSilent, wakeLane } from "./nudge.ts";
+import { nudgeSilent, screenOf, wakeLane } from "./nudge.ts";
 import { runtimesOf } from "./run.ts";
-import { closedMeanwhile, readScreen } from "./sessions.ts";
+import { closedMeanwhile } from "./sessions.ts";
 import { type Lane, sessionOf, statusOf } from "./registry.ts";
 import { type Progress, ReportError, reportLine, Reports } from "./reports.ts";
 import { Supervision, type SupervisionResult } from "./supervision.ts";
@@ -138,7 +138,8 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     if (lane.reportProtocol === "jsonl-v1") {
       try {
         previous = reports.read(lane.key);
-        const screen = await readScreen(runtimesOf(deps), ref);
+        const screen = await screenOf(deps, ref);
+        if (screen === undefined) return;
         const lastQuestion = ref.runtime === "omo-host" ? reports.question(lane, screen, now) : lane.lastQuestion;
         if (lastQuestion !== lane.lastQuestion) latest = { ...lane, lastQuestion };
         if (latest !== lane) await deps.registry.write(latest);
@@ -212,11 +213,9 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
       // A journal report is durable, so it skips the two-tick hold; a screen-scraped line counts only once it is still
       // there on the next tick (the two reads are a full loop interval apart).
       const fromJournal = progress?.lastReport ? reportLine(progress.lastReport) : null;
-      const report =
-        fromJournal ??
-        (lane.reportProtocol === "jsonl-v1"
-          ? null
-          : anchoredReportLine(await readScreen(runtimesOf(deps), ref, 200), lane.key));
+      const tail = fromJournal || lane.reportProtocol === "jsonl-v1" ? "" : await screenOf(deps, ref, 200);
+      if (tail === undefined) return;
+      const report = fromJournal ?? anchoredReportLine(tail, lane.key);
       const seenBefore = current.lastSeenReport;
       current = { ...current, lastSeenReport: report ?? undefined };
       let hold: { kind: SweepAct["kind"]; detail: string } | null = null;
