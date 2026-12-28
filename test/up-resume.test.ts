@@ -2,17 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
-import { upResume } from "../src/cli-up.ts";
+import { printRoles, upResume } from "../src/up-resume.ts";
 import type { SessionRef, TerminalKind } from "../src/runtime/types.ts";
 import { World } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
 
-const setup = (runtime: TerminalKind) => {
+const setup = (runtime: TerminalKind, alive: (pid: number) => boolean = () => false) => {
   const w = new World();
   const d = w.deps({ runtime });
   const resume = async (cwd?: string) => {
     const { out } = await captureIo(async () => {
-      await upResume(d, cwd, async () => {});
+      printRoles(d, await upResume(d, cwd, { sleep: async () => {}, alive }));
       return 0;
     });
     return out.split("\n").map((line) => line.split(" ").slice(0, 3).join(" "));
@@ -113,6 +113,32 @@ describe("dori up --resume", () => {
     expect(d.store.roles().lead).toEqual({ runtime: "herdr", id: "w1:p2" });
   });
 
+  test("an agent herdr reopened by itself has no instructions: it is replaced by the role, in that same session", async () => {
+    let looks = 3;
+    const { w, d, resume } = setup("herdr", () => looks-- > 0);
+    await captureIo(() => main(["up", "--cwd", d.store.root], d));
+    const file = "/s/2026-12-28T04-52-11-133Z_01a2bafd-e4fd-7851-91c8-d659477d2eef.jsonl";
+    const lead = w.panes.get("w1:p2")!;
+    lead.foreground = [{ name: "omo", argv: ["/opt/omo", "--session", file] }];
+    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = "bun";
+    lead.status = "working";
+    expect((await resume())[0]).toBe("BUSY lead w1:p2:");
+    lead.status = "idle";
+    w.calls.length = 0;
+    expect((await resume()).slice(0, 2)).toEqual(["RESUMED lead w1:p6", "KEPT duty w1:p3"]);
+    expect(looks).toBeLessThan(0);
+    const steps = w.calls
+      .filter((c) => /^(workspace create|pane (close|run))/.test(c.argv.join(" ")))
+      .map((c) => c.argv);
+    expect(steps.map((a) => a.slice(0, 3).join(" "))).toEqual([
+      "workspace create --label",
+      "pane close w1:p2",
+      "pane run w1:p6",
+    ]);
+    expect(idIn(steps[2]?.[3])).toBe("01a2bafd-e4fd-7851-91c8-d659477d2eef");
+    expect(steps[2]?.[3]).toContain("--append-system-prompt");
+  });
+
   test("a runtime that does not answer yet is waited for, and never read as every session gone", async () => {
     const { w, d, resume } = setup("hc");
     await resume("/w");
@@ -135,8 +161,8 @@ describe("dori up --resume", () => {
     await captureIo(() => main(["up", "--cwd", d.store.root], d));
     reboot();
     expect((await resume()).slice(0, 3)).toEqual([
-      "OPENED-NEW-CONVERSATION lead hc:t5",
-      "OPENED-NEW-CONVERSATION duty hc:t6",
+      "NEW-CONVERSATION lead hc:t5",
+      "NEW-CONVERSATION duty hc:t6",
       "RESUMED duty-loop hc:t7",
     ]);
     expect(readFileSync(join(d.store.root, "up.json"), "utf8")).toContain('"lead"');

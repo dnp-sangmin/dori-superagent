@@ -1,11 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { shq } from "./delivery.ts";
 import { prompt, type Deps } from "./harness.ts";
-import { acquire, release } from "./loop-lock.ts";
-import { drainForward, moveInbox } from "./migrate-inbox.ts";
-import { Refusal } from "./refusal.ts";
 import { refText } from "./refs.ts";
 import { leadPrompt, leadAgent } from "./lead-profile.ts";
 import { groupId } from "./runtime/group.ts";
@@ -23,11 +19,11 @@ function renderPrompt(d: Deps, name: string): string {
 }
 
 /** In opening order: a later role sits beside or below an earlier one. */
-const ORDER = ["lead", "duty", "duty-loop", "hourly-loop"] as const satisfies readonly Role[];
-type Opened = Partial<Record<Role, SessionRef>>;
+export const ORDER = ["lead", "duty", "duty-loop", "hourly-loop"] as const satisfies readonly Role[];
+export type Opened = Partial<Record<Role, SessionRef>>;
 
 /** What `role` is opened with, given the roles already open. `sessionId`: the agent session to continue, or to create under that id. */
-function roleSession(
+export function roleSession(
   d: Deps,
   rt: SessionRuntime,
   role: Role,
@@ -63,7 +59,7 @@ function roleSession(
   };
 }
 
-const upLine = (d: Deps, kind: string, at: Opened): string => {
+export const upLine = (d: Deps, kind: string, at: Opened): string => {
   const show = (role: Role) => (at[role] ? refText(at[role]) : "-");
   return `UP runtime=${kind} lead=${show("lead")} duty=${show("duty")} loop=${show("duty-loop")} hourly=${show("hourly-loop")} home=${d.store.root}`;
 };
@@ -83,88 +79,6 @@ export async function up(d: Deps, cwd: string): Promise<void> {
     opened[role] = ref;
   }
   console.log(upLine(d, rt.kind, opened));
-}
-
-const RUNTIME_WAIT_S = 60;
-const RESTARTED =
-  "[RESTARTED] Your terminal or this machine restarted, and your session was continued. Monitors and background " +
-  "commands you had are gone: arm them again, then check the lanes.";
-
-/** Right after a boot the runtime may not answer yet. A list that fails is no word that every session is gone. */
-async function runtimeUp(rt: SessionRuntime, sleep: (ms: number) => Promise<void>): Promise<void> {
-  for (let i = 1; ; i++)
-    try {
-      await rt.list();
-      return;
-    } catch (e) {
-      if (i >= RUNTIME_WAIT_S) throw e;
-      await sleep(1_000);
-    }
-}
-
-/** Where the roles work, and the lead's and duty's own agent sessions. */
-type UpState = { readonly cwd: string; readonly sessions: Readonly<Record<"lead" | "duty", string>> };
-
-/** A stored role ref has no group; a role opened beside this one needs it. */
-const grouped = (d: Deps, ref: SessionRef): SessionRef => ({
-  ...ref,
-  group: ref.group ?? (ref.runtime === "herdr" ? ref.id.slice(0, ref.id.indexOf(":")) : groupId(d.store.root)),
-});
-
-/**
- * Opens only the roles that are down, so it can run at every boot and again at any time. The lead and duty get a
- * recorded session id, so they come back in their own conversation; what waited for them moves to the new session.
- */
-export async function upResume(
-  d: Deps,
-  given: string | undefined,
-  sleep: (ms: number) => Promise<void> = Bun.sleep,
-): Promise<void> {
-  const path = join(d.store.root, "up.lock");
-  const lock = acquire(d, path);
-  if ("holder" in lock) throw new Refusal(`another dori up --resume runs in this home (${lock.holder})`);
-  try {
-    await runtimeUp(d.runtimes.default, sleep);
-    const file = join(d.store.root, "up.json");
-    const saved = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as UpState) : undefined;
-    const cwd = given ?? saved?.cwd ?? process.cwd();
-    const sessions = { lead: randomUUID(), duty: randomUUID(), ...saved?.sessions };
-    writeFileSync(`${file}.tmp`, `${JSON.stringify({ cwd, sessions } satisfies UpState, null, 2)}\n`);
-    renameSync(`${file}.tmp`, file);
-    const roles = d.store.roles();
-    const opened: Opened = {};
-    for (const role of ORDER) {
-      const old = roles[role];
-      const rt = old ? d.runtimes.for(old) : d.runtimes.default;
-      const probe = old && (await rt.probe(old));
-      // A terminal can outlive its program. A foreground that could not be read is doubt, not an empty terminal.
-      const bare = probe?.shellInFront === true && probe.foreground !== undefined;
-      let ref = old;
-      let did = "KEPT";
-      if (!ref || probe?.status === "gone" || bare) {
-        const agent = role === "lead" || role === "duty" ? sessions[role] : undefined;
-        const { spec, command } = roleSession(d, rt, role, cwd, opened, agent);
-        if (ref && bare) await rt.start(ref, command);
-        else {
-          ref = await openSession(rt, spec, command);
-          d.store.setRole(role, ref);
-          if (old && refText(old) !== refText(ref)) {
-            await moveInbox(d, old, ref, { sleep });
-            await drainForward(d, old, ref, { sleep });
-          }
-        }
-        // A session opened by a plain `up` has no recorded id: its role is back, its conversation is not.
-        did = !old ? "OPENED" : agent && !saved ? "OPENED-NEW-CONVERSATION" : "RESUMED";
-        if (role === "lead" && did === "RESUMED")
-          d.store.enqueue(ref, { at: d.now(), from: "dori-up", text: RESTARTED });
-      }
-      opened[role] = grouped(d, ref);
-      console.log(`${did} ${role} ${refText(ref)}`);
-    }
-    console.log(upLine(d, d.runtimes.default.kind, opened));
-  } finally {
-    release(d, lock.nonce, path);
-  }
 }
 
 /** The runtime line first (a runtime that cannot be chosen is shown, not thrown; a bad setting still throws). */
