@@ -39,7 +39,7 @@ const readCgroup = async (run: Runner): Promise<ReadonlyMap<string, string>> => 
 };
 
 /** `floorPct` is the share of free memory the caller stops at: it picks the level to report (usableMemory). */
-export const sampleLoadMemory = async (run: Runner, floorPct = 0): Promise<LoadMemory> => {
+export const sampleLoadMemory = async (run: Runner, floorPct: number): Promise<LoadMemory> => {
   const load = await run(["sysctl", "-n", "vm.loadavg"]);
   const loadLinux = load.code === 0 ? null : await run(["cat", "/proc/loadavg"]);
   const loadText =
@@ -60,9 +60,9 @@ export const sampleLoadMemory = async (run: Runner, floorPct = 0): Promise<LoadM
 
 export const sampleHost = async (
   run: Runner,
+  floorPct: number,
   dataPath = "/",
   rts: ChosenRuntimes = runtimesFor({}, process.env, run),
-  floorPct = 0,
 ): Promise<HostSample> => {
   const { load1, memFreePct } = await sampleLoadMemory(run, floorPct);
   const df = await run(["df", "-k", dataPath]);

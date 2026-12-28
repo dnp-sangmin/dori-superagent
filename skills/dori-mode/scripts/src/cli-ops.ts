@@ -64,7 +64,7 @@ const verifyPrCommand: Command = async ({ key, positionals, opt, config }) => {
   process.exit(result.ok ? 0 : 2);
 };
 
-const sample = (guard: GuardThresholds) => sampleHost(run, undefined, undefined, guard.memFreeMinPct);
+const sample = (guard: GuardThresholds) => sampleHost(run, guard.memFreeMinPct);
 
 const heavy: Command = async ({ rest, config }) => {
   const deps: SlotDeps = {
