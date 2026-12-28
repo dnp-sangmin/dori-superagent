@@ -1,7 +1,6 @@
 /** dori launch, adopt, attach, claim-done, object-done, close, pause, resume and restore. */
 import { OmoHostRuntime } from "../../../../src/runtime/omo-host/index.ts";
 import { type Command, die } from "./cli-context.ts";
-import { bootReport } from "./cli-ops.ts";
 import { claimDone, closeLane, objectDone } from "./done-flow.ts";
 import { adoptLane } from "./launch-adopt.ts";
 import { type LaunchInput, launchLane, prepareLaunch } from "./launch.ts";
@@ -9,7 +8,6 @@ import { pauseLane, resumeLane } from "./pause.ts";
 import { shellQuote } from "./launch-footer.ts";
 import { sessionOf } from "./registry.ts";
 import { restoreLanes } from "./restore.ts";
-import { readCpuPressure, systemBootId } from "./restore-state.ts";
 import { runtimesOf } from "./run.ts";
 
 const launch: Command = async ({ key, opt, need, ceiling, strings, values, deps }) => {
@@ -104,14 +102,9 @@ const pauseOrResume: Command = async ({ command, key, opt, lane, deps }) => {
   process.exit(r.code);
 };
 
-const restore: Command = async ({ values, deps, config }) => {
-  const r = await restoreLanes(
-    { ...deps, bootId: () => systemBootId(deps.run), cpuPressure: readCpuPressure },
-    { dryRun: Boolean(values["dry-run"]), paused: Boolean(values["paused"]) },
-  );
+const restore: Command = async ({ values, deps }) => {
+  const r = await restoreLanes(deps, { dryRun: Boolean(values["dry-run"]), paused: Boolean(values["paused"]) });
   for (const line of r.lines) console.log(line);
-  // The read-only check a lead runs after a restart, so one log holds what came back and what is still wrong.
-  if (!values["dry-run"]) for (const line of (await bootReport({ deps, config })).lines) console.log(`  ${line}`);
   console.log(r.exitCode === 0 ? "RESTORE_OK" : "RESTORE_INCOMPLETE");
   process.exit(r.exitCode);
 };

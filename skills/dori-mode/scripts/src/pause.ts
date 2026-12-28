@@ -49,10 +49,6 @@ const goalCommand = async (
   return "unconfirmed";
 };
 
-/** Reopens the goal of a session; true once the agent shows it active, or shows that there is none. */
-export const resumeGoal = async (deps: FlowDeps, ref: SessionRef): Promise<boolean> =>
-  (await goalCommand(deps, ref, "/goal resume", RESUMED_SHOWN, "active")) === "confirmed";
-
 /** The status a paused lane had before its pause. */
 const beforePause = (lane: Lane): LaneStatus =>
   lane.pausedFrom && PAUSABLE.has(lane.pausedFrom) ? lane.pausedFrom : "working";

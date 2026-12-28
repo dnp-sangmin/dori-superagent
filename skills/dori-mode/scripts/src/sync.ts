@@ -1,10 +1,8 @@
 import { formatRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { laneSession } from "./goal-record.ts";
-import { otherHolder } from "./hc-labels.ts";
-import { type Lane, statusOf } from "./registry.ts";
+import { statusOf } from "./registry.ts";
 import { runtimesOf } from "./run.ts";
-import { procTable, resolveSession, type SessionHit } from "./session-id.ts";
+import { procTable, resolveSession } from "./session-id.ts";
 import { listSessions, listWatched } from "./sessions.ts";
 
 export type SyncRow = {
@@ -25,24 +23,12 @@ export const syncRegistry = async (deps: FlowDeps, write: boolean): Promise<Sync
   const rows: SyncRow[] = [];
   const drift: string[] = [];
   const resolveDeps = { run: deps.run, sessionsDir: deps.config.sessionsDir, rts };
-  /** Lanes started together in one folder share a start time, so a session found by time alone gives way to one that names the lane. */
-  const checked = (lane: Lane, cwd: string, hit: SessionHit): SessionHit => {
-    if (hit.via !== "start-time" && !(hit.via === "none" && hit.pid)) return hit;
-    const named = laneSession(deps.config.sessionsDir, cwd, lane.key, Date.parse(lane.openedAt));
-    return named ? { ...hit, id: named, via: "first-message" } : hit;
-  };
   for (const lane of lanes) {
     const session = lane.sessionRef ? live.get(formatRef(lane.sessionRef)) : undefined;
     if (!session) drift.push(`${lane.key}: pane ${lane.pane ?? "(none)"} is gone but the lane is ${statusOf(lane)}`);
-    // hc gives old ids out again after a restart: what runs there then is not this lane's session.
-    const holder =
-      session &&
-      (await otherHolder(deps, session.ref, lane).catch((e: unknown) => (e instanceof Error ? e.message : String(e))));
-    if (holder) drift.push(`${lane.key}: its terminal ${lane.pane ?? ""} is not its own any more (${holder})`);
-    const hit =
-      session && !holder
-        ? checked(lane, session.cwd ?? "", await resolveSession(session.ref, session.cwd ?? "", table, resolveDeps))
-        : { id: "", via: "none" };
+    const hit = session
+      ? await resolveSession(session.ref, session.cwd ?? "", table, resolveDeps)
+      : { id: "", via: "none" };
     if (lane.session && hit.id && hit.id !== lane.session)
       drift.push(`${lane.key}: pane now runs session ${hit.id} (registry has ${lane.session})`);
     if (!lane.done) drift.push(`${lane.key}: empty Done line, so a done claim can never close it`);

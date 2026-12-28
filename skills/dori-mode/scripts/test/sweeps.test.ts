@@ -1,12 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { deadPaneTick, newDeadPaneState } from "../src/dead-panes.ts";
 import { freshnessTick, lastReportLine } from "../src/freshness.ts";
 import type { Lane } from "../src/registry.ts";
-import { type Runner, runtimesFor } from "../src/run.ts";
-import { sessionDirFor } from "../src/session-id.ts";
+import { runtimesFor } from "../src/run.ts";
 import { syncRegistry } from "../src/sync.ts";
 import { hcTerm } from "./hc-runner.ts";
 import { depsFor, fakeClock, newWorld, sent, withState, type World } from "./fakes.ts";
@@ -106,43 +102,6 @@ test("with workspaces set, sync lists an unregistered hc agent in a watched dori
   const deps = depsFor(world, fakeClock(T0), state.dir, { runtime: "hc", workspaces: ["lanes"] });
   const { unregistered } = await syncRegistry({ ...deps, rts: runtimesFor(deps.config, {}, deps.run) }, false);
   expect(unregistered.map((row) => row.pane)).toEqual(["t1"]);
-});
-
-test("sync tells two lanes started in the same second in one folder apart by their first message", async () => {
-  const id = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
-  const dir = sessionDirFor(join(state.dir, "sessions"), "/repo");
-  mkdirSync(dir, { recursive: true });
-  for (const n of [1, 2]) {
-    const content = `You are the lane-${n} lane; report as the brief says.`;
-    writeFileSync(
-      join(dir, `2026-01-01T12-00-01-00${n}Z_${id(n)}.jsonl`),
-      `${JSON.stringify({ type: "message", message: { role: "user", content } })}\n`,
-    );
-  }
-  world.terminals = { t1: hcTerm({ pid: 11, cwd: "/repo" }), t2: hcTerm({ pid: 12, cwd: "/repo" }) };
-  const base = depsFor(world, fakeClock(T0), state.dir, { runtime: "hc" });
-  const run: Runner = async (argv, opts) => {
-    if (argv[0] !== "ps") return base.run(argv, opts);
-    if (argv[1] === "-U") return { code: 0, out: "11 1 omo --model m\n12 1 omo --model m", err: "" };
-    return { code: 0, out: argv.includes("lstart=") ? new Date(T0).toUTCString() : "", err: "" };
-  };
-  const deps = { ...base, run, rts: runtimesFor(base.config, {}, run) };
-  for (const n of [1, 2])
-    await deps.registry.write({
-      ...working,
-      key: `lane-${n}`,
-      cwd: "/repo",
-      openedAt: new Date(T0).toISOString(),
-      pane: `t${n}`,
-      sessionRef: { runtime: "hc", id: `t${n}` },
-    });
-
-  await syncRegistry(deps, true);
-
-  expect([(await deps.registry.read("lane-1"))?.session, (await deps.registry.read("lane-2"))?.session]).toEqual([
-    id(1),
-    id(2),
-  ]);
 });
 
 test("a reworded stop message is not dead: with no alive status it is unrecognised, and repeated reads raise one alert", async () => {

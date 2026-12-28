@@ -8,7 +8,6 @@ import { sessionDirFor } from "../src/session-id.ts";
 import { depsFor, fakeClock, hcSent, newWorld, withState } from "./fakes.ts";
 
 const T0 = Date.parse("2026-01-01T12:00:00.000Z");
-const BOOT = "11111111-2222-3333-4444-555555555555";
 export const sid = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
 
 /** Report lines in order of their text and without terminal ids: lanes open side by side, so which gets which id is chance. */
@@ -22,6 +21,7 @@ export const lane = (n: number, over: Partial<Lane> = {}): Lane => ({
   brief: "/b.md",
   done: "merged acme/app#1",
   cwd: "/repo",
+  model: "m1",
   session: sid(n),
   sessionRef: { runtime: "hc", id: `t${70 + n}` },
   pane: `t${70 + n}`,
@@ -33,8 +33,8 @@ export const lane = (n: number, over: Partial<Lane> = {}): Lane => ({
 export const restoreWorld = () => {
   const state = withState();
   const world = newWorld();
-  /** `table` is what `ps -A -o pid=,ppid=,command=` shows; `dieAfterSend` stops a run between its wake text and the receipt. */
-  const hands = { table: "1 0 /sbin/init", dieAfterSend: false };
+  /** `table` is what the `ps` of all processes shows. */
+  const hands = { table: "1 0 /sbin/init" };
   const deps = (over: Partial<RestoreDeps> = {}): RestoreDeps => {
     const base = depsFor(world, fakeClock(T0), state.dir, {
       runtime: "hc",
@@ -61,20 +61,14 @@ export const restoreWorld = () => {
           status: { state: "idle", app: "omo" },
           foreground: { name: "omo", argv: ["omo"], pid: 7 },
         });
-      } else if (argv[2] === "send" && target?.status && !hands.dieAfterSend)
-        target.status = { ...target.status, state: "working" };
+      }
       return answer;
     };
-    const sleep = async () => {
-      if (hands.dieAfterSend && wakes().length > 0) throw new Error("killed here");
-    };
-    const clock = { now: () => T0, sleep };
+    const clock = { now: () => T0, sleep: async () => {} };
     return {
       ...base,
       run,
       clock,
-      bootId: async () => BOOT,
-      cpuPressure: () => undefined,
       launchEnv: () => ({}),
       ...over,
     };
@@ -83,13 +77,6 @@ export const restoreWorld = () => {
   const register = async (...lanes: Lane[]) => {
     for (const l of lanes) await deps().registry.write(l);
   };
-  /** The goal omo keeps beside session `n`. */
-  const goalFile = (n: number, status: string) => {
-    const dir = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), "extensions", "goal");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${sid(n)}.json`), JSON.stringify({ version: 1, goal: { status } }));
-  };
-  const wakes = () => hcSent(world).filter((text) => text.startsWith("[LEAD]"));
   const starts = () => hcSent(world).filter((text) => text.startsWith("omo "));
   const sessionFile = (n: number, text: string, timestamp = "2026-01-01T11:30:01.000Z") => {
     const dir = sessionDirFor(join(state.dir, "sessions"), "/repo");
@@ -97,7 +84,7 @@ export const restoreWorld = () => {
     const line = JSON.stringify({ type: "message", timestamp, message: { role: "user", content: text } });
     writeFileSync(join(dir, `2026-01-01T11-30-00-000Z_${sid(n)}.jsonl`), `${line}\n`);
   };
-  return { state, world, hands, deps, register, wakes, starts, sessionFile, goalFile };
+  return { state, world, hands, deps, register, starts, sessionFile };
 };
 export type RestoreWorld = ReturnType<typeof restoreWorld>;
 

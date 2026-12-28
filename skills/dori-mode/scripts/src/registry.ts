@@ -26,8 +26,6 @@ export type Lane = {
   readonly sessionRef?: SessionRef;
   readonly pane?: string | undefined;
   readonly tab?: string;
-  /** What an adopted hc terminal was opened as: its `dori.lane` or `dori.role` label, or "" for none. */
-  readonly adoptedLabel?: string;
   readonly session?: string;
   readonly sessionVia?: string;
   readonly brief: string;

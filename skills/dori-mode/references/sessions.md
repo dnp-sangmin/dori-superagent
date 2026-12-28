@@ -59,10 +59,9 @@ How the session id is found for a pane, in order:
 
 1. the agent process's `--session <id>` argument;
 2. `PI_SESSION_ID` in the environment of one of its child processes;
-3. for a lane: the newest session in its folder whose first message is the launch prompt that names the lane;
-4. the session file whose timestamp falls within three minutes after the agent process started. Lanes started together in one folder share that time, so this is a guess.
+3. the session file whose timestamp falls within three minutes after the agent process started.
 
-The id from step 1 is the session the agent was launched with. If someone switches sessions inside the agent, only the later steps notice.
+The id from step 1 is the session the agent was launched with. If someone switches sessions inside the agent, only steps 2 and 3 notice.
 
 When the owner writes in a closed lane's thread, reopen its recorded session in a new tab, set its monitors again, and keep replying there.
 

@@ -6,7 +6,6 @@ import { type Lane, type Registry, sessionOf, statusOf, withStatus } from "./reg
 import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
-import { hcLabels, otherHolder } from "./hc-labels.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
@@ -53,17 +52,14 @@ export const objectDone = async (deps: FlowDeps, lane: Lane, reasons: readonly s
   const at = iso(deps.clock);
   await deps.registry.write(withStatus(lane, "not-done", reasons.join("; "), at, { objection: { at, reasons } }));
   const ref = sessionOf(lane);
-  // In another's terminal it would be read as that lane's.
-  const taken = ref && (await takenBy(deps, ref, lane));
-  if (ref && !taken)
+  if (ref)
     await sendVerified(
       runtimesOf(deps),
       deps.clock,
       ref,
       `[LEAD] not done: ${reasons.join("; ")}; keep working, claim again when fixed`,
     );
-  const undelivered = taken ? `; not delivered: pane ${ref.id} ${taken}, dori restore tells the lane` : "";
-  return `LANE_NOT_DONE ${lane.key} ${reasons.join("; ")}${undelivered}`;
+  return `LANE_NOT_DONE ${lane.key} ${reasons.join("; ")}`;
 };
 
 export const discoverWorktrees = async (
@@ -116,17 +112,17 @@ export const unpushedWork = async (deps: FlowDeps, lane: Lane): Promise<string[]
   return reasons;
 };
 
-/** Why a lane's terminal is not closed with it: after a restart hc may have given its old id to another lane, the lead or a role. */
-const takenBy = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<string | undefined> => {
-  try {
-    const holder = await otherHolder(deps, ref, lane);
-    if (holder) return `is ${holder} now`;
-    if (ref.id !== deps.config.leadPane) return undefined;
-    // A restored lane can have the id the config still names as the lead's: then its own label says so.
-    return (await hcLabels(deps.run, ref))?.["dori.lane"] === lane.key ? undefined : "is the lead's";
-  } catch (e) {
-    return `could not be looked at (${e instanceof Error ? e.message : String(e)})`;
-  }
+/** hc's exit code for a terminal it does not have, and the one of a machine without hc. */
+const NO_TERMINAL: ReadonlySet<number> = new Set([3, 127]);
+
+/** The lane or role dori opened an hc terminal for, by its label: hc gives old ids out again after a restart. */
+export const openedFor = async (run: Runner, ref: SessionRef): Promise<string | undefined> => {
+  if (ref.runtime !== "hc") return undefined;
+  const got = await run(["hc", "--json", "get", ref.id]);
+  if (NO_TERMINAL.has(got.code)) return undefined;
+  if (got.code !== 0) throw new Error(`hc cannot say whose ${ref.id} is: ${(got.err || got.out).trim()}`.slice(0, 200));
+  const { labels = {} } = JSON.parse(got.out) as { labels?: Record<string, string> };
+  return labels["dori.lane"] ?? labels["dori.role"];
 };
 
 export const closeLane = async (
@@ -156,12 +152,11 @@ export const closeLane = async (
     cleanup.push(r.code === 0 ? "thread marked done" : `thread hook failed: ${r.err.slice(0, 160)}`);
   }
   let ref = sessionOf(lane);
-  if (ref) {
-    const taken = await takenBy(deps, ref, lane);
-    if (taken) {
-      cleanup.push(`pane ${ref.id} ${taken}: not closed`);
-      ref = undefined;
-    }
+  // A lane dori launched has its key as label. After a restart its old id can be another lane's, opened again since.
+  const owner = ref && lane.model !== undefined ? await openedFor(deps.run, ref).catch(() => undefined) : undefined;
+  if (ref && owner !== undefined && owner !== lane.key) {
+    cleanup.push(`pane ${ref.id} was opened for ${owner}: not closed`);
+    ref = undefined;
   }
   if (ref) {
     const procs = await laneProcesses(runtimesOf(deps), deps.run, ref);

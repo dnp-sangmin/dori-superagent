@@ -1,123 +1,119 @@
 import { resolve } from "node:path";
 
-import { formatRef, parseRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
+import { formatRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
 import { configPath, fill } from "./config.ts";
-import { hcLabels } from "./hc-labels.ts";
+import { type FlowDeps, openedFor } from "./done-flow.ts";
 import { quoteForPane } from "./launch-footer.ts";
-import { type Lane, type Registry, sessionFields, statusOf } from "./registry.ts";
-import type { RestoreDeps } from "./restore.ts";
-import { clearOld, dropEmpty } from "./restore-clear.ts";
-import { type Found, type Placed, processes, runningAs } from "./restore-plan.ts";
-import type { Journal } from "./restore-state.ts";
-import { type ChosenRuntimes, iso } from "./run.ts";
+import { type Lane, sessionFields, statusOf } from "./registry.ts";
+import { CLOSABLE, type Found, installed, isBare, processes, runningAs } from "./restore-plan.ts";
+import { iso, runtimesOf } from "./run.ts";
+import { resolveSession } from "./session-id.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
 
-export type Opening = {
-  readonly deps: RestoreDeps;
-  readonly rts: ChosenRuntimes;
-  readonly journal: Journal;
-  readonly boot: string;
-  /** Where a lane is reopened. */
-  readonly homeOf: (old?: SessionRef) => SessionRuntime;
-};
-
 const POLL_MS = 2_000;
-const EXIT_TRIES = 15;
-
-/**
- * Waits until no process holds the lane's session. An omo whose pane was just closed takes a moment to end, and can be
- * more than one process; what is still there after half a minute is a session someone else has open.
- */
-const untilFree = async ({ run, clock }: RestoreDeps, lane: Lane, session: string): Promise<void> => {
-  for (let i = 0; ; i++) {
-    const other = runningAs(await processes(run), lane, session);
-    if (!other) return;
-    if (i >= EXIT_TRIES) throw new Error(`ELSEWHERE by now, as pid ${other.pid}; left alone`);
-    await clock.sleep(POLL_MS);
-  }
-};
-
-const at = (ref: SessionRef | undefined): string | undefined => ref && formatRef(ref);
+const TRIES = 15;
 
 /** The lane as it is now: a batch can come minutes after the plan, and a close or a pause in between holds. */
-export const current = async (registry: Registry, { lane, ref }: Found): Promise<Lane> => {
+const current = async ({ registry }: FlowDeps, { lane, ref }: Found): Promise<Lane> => {
   const now = await registry.read(lane.key);
   if (!now || statusOf(now) === "closed") throw new Error("was closed meanwhile");
-  if (at(now.sessionRef) !== at(ref)) throw new Error("moved to another terminal meanwhile");
+  if (statusOf(now) !== statusOf(lane)) throw new Error(`is ${statusOf(now)} by now`);
+  if (!now.sessionRef || formatRef(now.sessionRef) !== formatRef(ref))
+    throw new Error("moved to another terminal meanwhile");
   return now;
 };
 
 /**
- * The agent's command without its prompt. A lane whose model was never written down (an adopted one) gets no model
- * flag either: the agent then goes on with the model its session had, where the default could be another.
+ * An omo that herdr brought back starts its monitors again and is told of them, so one that was idle a moment ago is
+ * often in a turn of a few seconds. Half a minute is given for it to end; a longer turn is work, and is not cut off.
  */
-const commandFor = (agentCommand: readonly string[], model: string | undefined): string[] => {
-  // With the prompt goes a `--` before it: --session after that would be read as text.
-  const parts = agentCommand.filter(
-    (part, i) => !part.includes("{prompt}") && !(part === "--" && agentCommand[i + 1]?.includes("{prompt}")),
-  );
-  if (model !== undefined) return fill(parts, { model });
-  return parts.filter((part, i) => !part.includes("{model}") && !(part.startsWith("-") && parts[i + 1] === "{model}"));
+const turnOver = async (deps: FlowDeps, ref: SessionRef): Promise<void> => {
+  for (let i = 0; ; i++) {
+    const { status } = await runtimesOf(deps).for(ref).probe(ref);
+    if (CLOSABLE.has(status)) return;
+    if (i >= TRIES) throw new Error(`the omo herdr reopened in ${formatRef(ref)} is ${status}`);
+    await deps.clock.sleep(POLL_MS);
+  }
 };
 
-/** Opens the lane's session in a new terminal, with the old one out of the way and the registry written before the agent starts. */
-export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, found: Found): Promise<Placed> => {
+/**
+ * Closes the lane's old terminal when it holds the bare omo or only a shell. herdr keeps its ids over a restart and brings
+ * the agents back one after another, so the old pane goes before the session is opened. hc hands old ids out again: there
+ * only a terminal labelled as this lane's is touched, left by a run that was cut off before it started the agent.
+ */
+const clearOld = async (deps: FlowDeps, { lane, ref, session }: Found): Promise<void> => {
+  const { run, config, registry } = deps;
+  const rts = runtimesOf(deps);
+  if (!(await installed(run, ref))) return;
+  if (ref.runtime !== "herdr" && (await openedFor(run, ref)) !== lane.key) return;
+  const seen = await rts.for(ref).probe(ref);
+  if (seen.status === "gone") return;
+  const table = await processes(run);
+  const cwd = lane.cwd ?? config.defaultCwd;
+  const hit = await resolveSession(ref, cwd, table, { run, rts, sessionsDir: config.sessionsDir });
+  const at = formatRef(ref);
+  const bare = hit.id === session && isBare(ref, table, hit.pid);
+  if (hit.id === session && !bare) throw new Error(`its session runs in ${at} by now`);
+  const claimed = (await registry.scan()).lanes.some(
+    (l) => l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === at,
+  );
+  if (ref.id === config.leadPane || claimed) {
+    if (bare) throw new Error(`its session runs in ${at}, which is also the lead's or another lane's`);
+    return;
+  }
+  if (bare) {
+    await turnOver(deps, ref);
+    const other = runningAs(await processes(run), lane, session, hit.pid);
+    if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${at}`);
+  } else if (!seen.shellInFront || seen.foreground === undefined) throw new Error(`something else runs in ${at}`);
+  await rts.for(ref).close(ref);
+};
+
+/** Waits until no process holds the session: an omo whose pane was just closed takes a moment to end. */
+const untilFree = async ({ run, clock }: FlowDeps, { lane, session }: Found): Promise<void> => {
+  for (let i = 0; ; i++) {
+    const other = runningAs(await processes(run), lane, session);
+    if (!other) return;
+    if (i >= TRIES) throw new Error(`its session is open as pid ${other.pid}`);
+    await clock.sleep(POLL_MS);
+  }
+};
+
+/** Opens the lane's session in a new terminal with the lane's own command, and writes that down before the agent starts. */
+export const openLane = async (
+  deps: FlowDeps & { readonly launchEnv?: () => Record<string, string> },
+  runtime: SessionRuntime,
+  found: Found,
+): Promise<SessionRef> => {
   const { config, clock, registry } = deps;
-  const { session } = found;
-  const lane = await current(registry, found);
-  const runtime = homeOf(found.ref);
-  const model = lane.model ?? config.defaultModel;
+  const { model = config.defaultModel, key, cwd = config.defaultCwd } = await current(deps, found);
   const env = {
     ...(deps.launchEnv ?? (() => laneLaunchEnv(process.env, configPath())))(),
     DORI_STATE_DIR: resolve(config.stateDir),
   };
-  // A run cut off between making a terminal and writing it down left it to nobody but the journal.
-  const left = parseRef(journal.last(lane.key) ?? "");
-  const mine = left && (left.runtime !== "hc" || (await hcLabels(deps.run, left))?.["dori.lane"] === lane.key);
-  if (left && mine && formatRef(left) !== at(found.ref)) await dropEmpty(rts, left);
-  const spec = {
-    name: lane.key,
-    role: "lane",
-    container: "tab",
-    cwd: lane.cwd ?? config.defaultCwd,
-    env,
-    model,
-  } as const;
+  const spec = { name: key, role: "lane", container: "tab", cwd, env, model } as const;
   const ref = await runtime.create(config.laneWorkspace ? { ...spec, group: config.laneWorkspace } : spec);
-  const mark = `restore ${boot.slice(0, 8)}-${clock.now().toString(36)}`;
-  journal.set(lane.key, { opened: formatRef(ref), mark });
-  // Making the terminal and closing the old one take a while; what was done to the lane meanwhile counts.
-  let latest: Lane;
   try {
     // hc may have given the new terminal the very id the lane had before the restart: then there is no old one.
-    if (found.ref && at(ref) !== at(found.ref)) await clearOld(deps, rts, { ...found, ref: found.ref });
-    // Minutes may lie between the plan and this batch, and a person may have opened the session by hand.
-    await untilFree(deps, lane, session);
-    latest = await current(registry, found);
-  } catch (e) {
-    await runtime.close(ref, "container");
-    throw e;
-  }
-  // Written down before the agent starts: a run cut off here finds the lane in its new session, not a second one.
-  const { tab: _tab, ...kept } = latest;
-  const moved: Lane = {
-    ...kept,
-    ...sessionFields(ref),
-    session,
-    // Its terminal has its own label from here on, whatever the adopted one was opened as.
-    ...(latest.model === undefined ? { adoptedLabel: lane.key } : {}),
-    history: [
-      ...(latest.history ?? []),
-      { at: iso(clock), status: statusOf(latest), note: `reopened in ${formatRef(ref)}` },
-    ],
-  };
-  await registry.write(moved);
-  const argv = [...commandFor(config.agentCommand, lane.model), "--session", session];
-  try {
+    if (formatRef(ref) !== formatRef(found.ref)) await clearOld(deps, found);
+    await untilFree(deps, found);
+    const { tab: _tab, ...latest } = await current(deps, found);
+    const note = `reopened in ${formatRef(ref)}`;
+    await registry.write({
+      ...latest,
+      ...sessionFields(ref),
+      session: found.session,
+      history: [...(latest.history ?? []), { at: iso(clock), status: statusOf(latest), note }],
+    });
+    // With the prompt goes a `--` before it: --session after that would be read as text.
+    const command = config.agentCommand.filter(
+      (part, i, all) => !part.includes("{prompt}") && !(part === "--" && all[i + 1]?.includes("{prompt}")),
+    );
+    const argv = [...fill(command, { model }), "--session", found.session];
     await runtime.start(ref, argv.map(quoteForPane).join(" "));
   } catch (e) {
     await runtime.close(ref, "container");
     throw e;
   }
-  return { lane: moved, ref, session };
+  return ref;
 };

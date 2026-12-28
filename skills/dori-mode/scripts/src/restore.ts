@@ -1,48 +1,32 @@
 /**
- * dori restore: after the machine or the terminal runtime went down, reopen every open lane in its own session and wake
- * it once. Run by hand, by a login unit and by a periodic health check alike: a second run opens and sends nothing new.
+ * dori restore: after the machine or the terminal runtime went down, open every open lane again with its own command, in its
+ * own session. What is alive, or not surely the lane's, is left as it is and named. It sends no text to any session.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { goalStatus, sessionHolds } from "./goal-record.ts";
-import { giveUpIds } from "./hc-labels.ts";
 import { LockHeldError, underLock } from "./heavy-lock.ts";
-import { resumeGoal } from "./pause.ts";
-import { type Lane, statusOf } from "./registry.ts";
-import { dropEmpty } from "./restore-clear.ts";
-import { current, type Opening, openLane } from "./restore-open.ts";
-import { type Found, type Placed, planRestore, processes, type RestoreOptions } from "./restore-plan.ts";
-import { tellLead } from "./restore-lead.ts";
-import { busy, Journal } from "./restore-state.ts";
-import { waitingFor, wakeText } from "./restore-wake.ts";
-import { iso, runtimesOf } from "./run.ts";
-import { sendVerified, statusLookup } from "./sessions.ts";
+import { statusOf } from "./registry.ts";
+import { openLane } from "./restore-open.ts";
+import { type Found, planRestore, type RestoreOptions } from "./restore-plan.ts";
+import { runtimesOf } from "./run.ts";
+import { statusLookup } from "./sessions.ts";
 
 /** Lanes opened together: twenty agents starting at once kept every one of them from answering for minutes. */
 const BATCH = 3;
 const POLL_MS = 2_000;
-const SETTLED: ReadonlySet<string> = new Set(["idle", "working", "done", "blocked", "error"]);
 const CALL_MS = 60_000;
 const RUNTIME_TRIES = 30;
+const SETTLE_TRIES = 10;
 /** An agent gets at least as long to show as `dori launch` gives it. */
 const FIRST_CHECK_SECONDS = 20;
-const ARRIVE_TRIES = 10;
-const SETTLE_TRIES = 10;
-/** How many polls one run waits, over all its batches, for a busy machine: two minutes. */
-const BUSY_TRIES = 60;
 
-export type RestoreDeps = FlowDeps & {
-  /** Names this boot: the steps of an earlier boot say nothing about this one. */
-  readonly bootId: () => Promise<string>;
-  /** `/proc/pressure/cpu`, or undefined where the system has none. */
-  readonly cpuPressure: () => string | undefined;
-  readonly launchEnv?: () => Record<string, string>;
-};
-
+export type RestoreDeps = FlowDeps & { readonly launchEnv?: () => Record<string, string> };
 type Restored = { readonly exitCode: number; readonly lines: string[] };
+
+const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** One run at a time in a home: two would each open the lanes they both saw down. */
 export const restoreLanes = async (deps: RestoreDeps, options: RestoreOptions = {}): Promise<Restored> => {
@@ -61,21 +45,11 @@ export const restoreLanes = async (deps: RestoreDeps, options: RestoreOptions = 
 
 const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<Restored> => {
   const rts = runtimesOf(deps);
-  const { config, clock, registry } = deps;
-  /** Where a lane is reopened: where new lanes open, unless that is a host that starts its sessions itself. */
-  const homeOf = (old?: SessionRef) => {
-    if (!AGENT_SESSION_KINDS.has(rts.lane.kind)) return rts.lane;
-    return old ? rts.for(old) : rts.default;
-  };
-
+  const { clock } = deps;
   if (rts.failure) return { exitCode: 1, lines: [`RESTORE no terminal runtime: ${rts.failure.message}`] };
-  let boot: string;
-  try {
-    await processes(deps.run);
-    boot = await deps.bootId();
-  } catch (e) {
-    return { exitCode: 1, lines: [`RESTORE ${e instanceof Error ? e.message : String(e)}`] };
-  }
+  // Lanes open where new lanes do, unless that is a host that starts its sessions itself.
+  const homeOf = (old?: SessionRef) =>
+    AGENT_SESSION_KINDS.has(rts.lane.kind) ? (old ? rts.for(old) : rts.default) : rts.lane;
   // After a boot this can run before the terminal runtime does; nothing below means anything until it answers.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -83,111 +57,59 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
       break;
     } catch (e) {
       if (attempt >= RUNTIME_TRIES)
-        return {
-          exitCode: 1,
-          lines: [`RESTORE ${homeOf().kind} does not answer: ${e instanceof Error ? e.message : String(e)}`],
-        };
+        return { exitCode: 1, lines: [`RESTORE ${homeOf().kind} does not answer: ${reasonOf(e)}`] };
       await clock.sleep(POLL_MS);
     }
   }
-  const journal = new Journal(config.stateDir, boot);
-  let plan = await planRestore(deps, rts, journal, options);
+  let plan = await planRestore(deps, options);
   for (let i = 0; plan.unsettled && i < SETTLE_TRIES; i++) {
     await clock.sleep(POLL_MS);
-    plan = await planRestore(deps, rts, journal, options);
+    plan = await planRestore(deps, options);
   }
-  const lines = plan.lines;
-  let failed = plan.failed;
-  const fail = (line: string): void => {
-    failed = true;
-    lines.push(line);
-  };
-  if (options.dryRun) return { exitCode: failed ? 1 : 0, lines };
-
-  const cwdOf = (lane: Lane): string => lane.cwd ?? config.defaultCwd;
-  const opening: Opening = { deps, rts, journal, boot, homeOf };
-  const startupSeconds = Math.max(FIRST_CHECK_SECONDS, config.startupWaitSeconds);
-  /** The status its agent settled on; undefined when none showed in time. `blocked` is an agent too: it waits at a prompt. */
-  const settled = async ({ ref }: Placed): Promise<string | undefined> => {
-    const tries = Math.ceil((startupSeconds * 1_000) / POLL_MS);
-    for (let i = 0; i < tries; i++) {
-      const { status } = await statusLookup(rts, ref);
-      if (status !== undefined && SETTLED.has(status)) return status;
-      await clock.sleep(POLL_MS);
-    }
-    return undefined;
-  };
-  const wake = async (found: Placed): Promise<void> => {
-    const { ref, session } = found;
-    const lane = await current(registry, found);
-    const at = formatRef(ref);
-    const step = journal.of(lane.key, ref);
-    if (!step) throw new Error("has no step of this boot");
-    const arrived = (): boolean => sessionHolds(config.sessionsDir, cwdOf(lane), session, step.mark);
-    const woken = (how = ""): void => {
-      journal.set(lane.key, { ...step, woken: iso(clock) });
-      lines.push(`WOKEN ${lane.key} ${at}${how}`);
-    };
-    const waits = statusOf(lane) === "paused" ? "paused" : waitingFor(deps, lane, session);
-    if (waits) {
-      journal.set(lane.key, { ...step, woken: waits });
-      lines.push(`REOPENED ${lane.key} ${at} ${waits}, so not woken`);
-      return;
-    }
-    // Sent before without a receipt: the session itself says whether it arrived, and a working agent may still hold it.
-    if (step.waking) {
-      if (arrived()) return woken(" by an earlier run");
-      if ((await rts.for(ref).probe(ref)).status === "working")
-        return fail(`NOT_CONFIRMED ${lane.key} ${at} was sent the text and is working; not sent again`);
-    }
-    // Nothing but this command reopens a goal that was paused or blocked when the machine went down.
-    const goal = goalStatus(config.sessionsDir, cwdOf(lane), session);
-    if ((goal === "paused" || goal === "blocked") && !(await resumeGoal(deps, ref)))
-      return fail(`GOAL ${lane.key} is ${goal} and did not resume; not woken, the next dori restore tries again`);
-    const text = await wakeText(deps, rts, { ...found, lane }, journal, step.mark);
-    journal.set(lane.key, { ...step, waking: iso(clock) });
-    const sent = await sendVerified(rts, clock, ref, text);
-    if (sent === "failed") {
-      journal.set(lane.key, step);
-      return fail(`NOT_WOKEN ${lane.key} ${at} refused the text; run dori restore again`);
-    }
-    for (let i = 0; sent === "unconfirmed" && !arrived(); i++) {
-      if (i >= ARRIVE_TRIES)
-        return fail(`NOT_CONFIRMED ${lane.key} ${at} was sent the text, but its session does not show it yet`);
-      await clock.sleep(POLL_MS);
-    }
-    woken();
-  };
-
-  /** One lane's trouble is a line of the report; the others go on. */
-  const bringBack = async <F extends Found>(found: F, start: (found: F) => Promise<Placed>): Promise<void> => {
+  const { lines } = plan;
+  const opened: string[] = [];
+  const open = async (found: Found): Promise<void> => {
+    const { key } = found.lane;
     try {
-      const up = await start(found);
-      const status = await settled(up);
-      if (status === "blocked" || status === "error")
-        return fail(`NOT_WOKEN ${up.lane.key} ${formatRef(up.ref)} is open and ${status}; look at its screen`);
-      if (status === undefined)
-        return fail(
-          `NOT_UP ${up.lane.key} ${formatRef(up.ref)} shows no agent after ${startupSeconds} s; ${await dropEmpty(rts, up.ref)}`,
-        );
-      const now = await registry.read(up.lane.key);
+      const runtime = homeOf(found.ref);
+      const ref = await openLane(deps, runtime, found);
+      const problem = await notUp(deps, ref);
       // Closed while its agent was starting: a close that had read the old record never saw this terminal.
-      if (now && statusOf(now) === "closed") await rts.for(up.ref).close(up.ref, "container");
-      await wake(up);
+      const now = await deps.registry.read(key);
+      if (now && statusOf(now) === "closed") {
+        await runtime.close(ref, "container");
+        lines.push(`LEFT ${key}: was closed meanwhile`);
+      } else if (problem) lines.push(`LEFT ${key}: ${problem}`);
+      else {
+        opened.push(key);
+        lines.push(`OPENED ${key} ${formatRef(ref)}`);
+      }
     } catch (e) {
-      fail(`FAILED ${found.lane.key} ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+      lines.push(`LEFT ${key}: ${reasonOf(e)}`.slice(0, 300));
     }
   };
-
-  for (const found of plan.toWake) await bringBack(found, async (same) => same);
-  let busyWaits = 0;
-  for (let i = 0; i < plan.toOpen.length; i += BATCH) {
-    for (; busyWaits < BUSY_TRIES && busy(deps.cpuPressure()); busyWaits++) await clock.sleep(POLL_MS);
-    await Promise.all(
-      plan.toOpen.slice(i, i + BATCH).map((found) => bringBack(found, (one) => openLane(opening, one))),
+  for (let i = 0; i < plan.toOpen.length; i += BATCH) await Promise.all(plan.toOpen.slice(i, i + BATCH).map(open));
+  if (opened.length > 0)
+    lines.push(
+      `SAY_GO_ON ${opened.toSorted().join(" ")} (no text was sent; one that does not go on by itself needs a word)`,
     );
+  return { exitCode: lines.some((line) => line.startsWith("LEFT ")) ? 1 : 0, lines };
+};
+
+/** Why a started agent does not count as up; undefined once it is. One that waits at a prompt keeps its terminal. */
+const notUp = async (deps: RestoreDeps, ref: SessionRef): Promise<string | undefined> => {
+  const runtime = runtimesOf(deps).for(ref);
+  const seconds = Math.max(FIRST_CHECK_SECONDS, deps.config.startupWaitSeconds);
+  for (let waited = 0; waited < seconds * 1_000; waited += POLL_MS) {
+    const { status } = await statusLookup(runtimesOf(deps), ref);
+    if (status === "blocked" || status === "error")
+      return `is open in ${formatRef(ref)} and ${status}; look at its screen`;
+    if (status === "idle" || status === "working" || status === "done") return undefined;
+    await deps.clock.sleep(POLL_MS);
   }
-  await giveUpIds(deps);
-  await tellLead(deps, rts, journal, lines);
-  return { exitCode: failed ? 1 : 0, lines };
+  const seen = await runtime.probe(ref);
+  const atShell = seen.shellInFront && seen.foreground !== undefined;
+  // Closed, or a periodic run would leave one more shell each time.
+  if (atShell) await runtime.close(ref, "container");
+  return `its agent did not show in ${seconds} s; ${formatRef(ref)} is ${atShell ? "closed, back at the shell" : "left open"}`;
 };
