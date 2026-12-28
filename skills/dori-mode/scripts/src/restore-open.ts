@@ -52,7 +52,10 @@ export const current = async (registry: Registry, { lane, ref }: Found): Promise
  * flag either: the agent then goes on with the model its session had, where the default could be another.
  */
 const commandFor = (agentCommand: readonly string[], model: string | undefined): string[] => {
-  const parts = agentCommand.filter((part) => !part.includes("{prompt}"));
+  // With the prompt goes a `--` before it: --session after that would be read as text.
+  const parts = agentCommand.filter(
+    (part, i) => !part.includes("{prompt}") && !(part === "--" && agentCommand[i + 1]?.includes("{prompt}")),
+  );
   if (model !== undefined) return fill(parts, { model });
   return parts.filter((part, i) => !part.includes("{model}") && !(part.startsWith("-") && parts[i + 1] === "{model}"));
 };

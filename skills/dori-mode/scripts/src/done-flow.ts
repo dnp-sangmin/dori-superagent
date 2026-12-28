@@ -145,7 +145,7 @@ export const closeLane = async (
     const taken =
       ref.id === deps.config.leadPane
         ? "is the lead's"
-        : await otherHolder(deps, ref, lane.key).then(
+        : await otherHolder(deps, ref, lane).then(
             (holder) => holder && `is ${holder} now`,
             (e: unknown) => `could not be looked at (${e instanceof Error ? e.message : String(e)})`,
           );

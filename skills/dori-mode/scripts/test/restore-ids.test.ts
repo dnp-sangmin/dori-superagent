@@ -3,6 +3,8 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { closeLane } from "../src/done-flow.ts";
+import { giveUpIds } from "../src/hc-labels.ts";
+import { adoptLane } from "../src/launch-adopt.ts";
 import { restoreLanes } from "../src/restore.ts";
 import { systemBootId } from "../src/restore-state.ts";
 import { run as realRun } from "../src/run.ts";
@@ -145,4 +147,35 @@ test("an adopted terminal that still has the label of a closed lane is the adopt
   await w.register(lane(1), lane(9, { status: "closed" }));
   await closeLane(w.deps(), lane(1), "done");
   expect(w.world.terminals["t71"]?.state).not.toBe("live");
+});
+
+test("a terminal adopted with a label this registry does not know stays the lane's, for restore and for close", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.lane": "from-elsewhere" } });
+  w.world.terminals["t72"] = hcTerm({ labels: { "dori.lane": "older" }, pid: 910 });
+  w.hands.table = `910 1 zsh\n911 910 omo --session ${sid(2)}`;
+  const d = w.deps();
+  await adoptLane(d, {
+    key: "lane-1",
+    title: "t",
+    brief: "/b.md",
+    done: "merged acme/app#1",
+    cwd: "/repo",
+    pane: "hc:t71",
+  });
+  const adopted = await d.registry.read("lane-1");
+  expect(adopted?.adoptedLabel).toBe("from-elsewhere");
+  // Adopted before the label was written down: its own session in that terminal says whose it is.
+  await w.register(lane(2));
+  await giveUpIds(d);
+  expect((await d.registry.read("lane-2"))?.sessionRef?.id).toBe("t72");
+  if (!adopted) throw new Error("lane-1 was not written");
+  await closeLane(d, adopted, "done");
+  expect(w.world.terminals["t71"]?.state).not.toBe("live");
+});
+
+test("a -- before the prompt goes with it, so the session is not read as text", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  await restoreLanes({ ...d, config: { ...d.config, agentCommand: ["omo", "--model", "{model}", "--", "{prompt}"] } });
+  expect(w.starts()).toEqual([`omo --session ${sid(1)}`]);
 });

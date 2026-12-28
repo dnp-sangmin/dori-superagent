@@ -167,3 +167,49 @@ test("a program that only reads the session's file does not hold the session", a
   w.hands.table = `1 0 /sbin/init\n77 1 tail -F ${sessionPath(1)}\n78 1 /x/omo -p --system-prompt /m/${sid(1)}/prompt.md`;
   expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t1"]);
 });
+
+test("a wake text no session shows is named, and never sent a second time while the agent works", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const run: Runner = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    const target = w.world.terminals[argv[3] ?? ""];
+    if (argv[2] === "send" && target) target.status = { state: "working", app: "omo" };
+    return answer;
+  };
+  const first = await restoreLanes({ ...d, run });
+  const second = await restoreLanes({ ...d, run });
+  expect(first.lines).toEqual(["NOT_CONFIRMED lane-1 hc:t1 was sent the text, but its session does not show it yet"]);
+  expect(second.lines).toEqual(["NOT_CONFIRMED lane-1 hc:t1 was sent the text and is working; not sent again"]);
+  expect([first.exitCode, second.exitCode, w.wakes().length]).toEqual([1, 1, 1]);
+});
+
+test("an agent in its own terminal that the runtime does not show is named and left alone", async () => {
+  w.world.terminals["t71"] = hcTerm({ status: null, foreground: { name: "zsh", argv: ["zsh"], pid: 900 } });
+  w.hands.table = `900 1 zsh\n901 900 omo --session ${sid(1)}`;
+  await w.register(lane(1));
+  const r = await restoreLanes(w.deps());
+  expect(r).toEqual({
+    exitCode: 1,
+    lines: ["NOT_SHOWN lane-1 runs as pid 901 in hc:t71, which shows no agent; left alone"],
+  });
+  expect(w.starts()).toEqual([]);
+});
+
+test("a runtime that never answers, or a system that does not name its boot, ends the run with one line", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const down: Runner = async (argv, opts) =>
+    argv[2] === "ls" ? { code: 1, out: "", err: "no server" } : d.run(argv, opts);
+  const silent = await restoreLanes({ ...d, run: down });
+  expect([silent.exitCode, silent.lines.length]).toEqual([1, 1]);
+  expect(silent.lines[0]).toStartWith("RESTORE hc does not answer: ");
+  const bootId = async () => {
+    throw new Error("this system does not name its boot");
+  };
+  expect(await restoreLanes({ ...d, bootId })).toEqual({
+    exitCode: 1,
+    lines: ["RESTORE this system does not name its boot"],
+  });
+  expect(w.starts()).toEqual([]);
+});

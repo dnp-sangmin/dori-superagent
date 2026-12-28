@@ -27,7 +27,7 @@ export const readCpuPressure = (): string | undefined => {
 
 export const systemBootId = async (run: Runner): Promise<string> => {
   if (process.platform === "linux") return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-  const id = (await run(["sysctl", "-n", "kern.bootsessionuuid"])).out.trim();
+  const id = (await run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"])).out.trim();
   if (!/^[0-9A-Fa-f-]{36}$/.test(id)) throw new Error("this system does not name its boot");
   return id;
 };

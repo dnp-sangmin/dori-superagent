@@ -110,7 +110,7 @@ export const planRestore = async (
   /** Looks at the terminal the registry names. True when the lane is settled there, whichever way; false to open it. */
   const settledIn = async (old: SessionRef, lane: Lane, session: string | undefined): Promise<boolean> => {
     // The roles are opened before the lanes, so one of them may have this lane's old id.
-    const reused = (await otherHolder(deps, old, lane.key)) !== undefined;
+    const reused = (await otherHolder(deps, old, lane)) !== undefined;
     const { status: agent, error } = reused ? {} : await statusLookup(rts, old);
     // No answer is no word that the lane is gone: herdr, once it is up, brings its agents back by itself.
     if (error && (await installed(deps, old))) {

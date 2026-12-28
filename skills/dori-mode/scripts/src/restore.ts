@@ -67,8 +67,10 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
   };
 
   if (rts.failure) return { exitCode: 1, lines: [`RESTORE no terminal runtime: ${rts.failure.message}`] };
+  let boot: string;
   try {
     await processes(deps.run);
+    boot = await deps.bootId();
   } catch (e) {
     return { exitCode: 1, lines: [`RESTORE ${e instanceof Error ? e.message : String(e)}`] };
   }
@@ -86,7 +88,6 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
       await clock.sleep(POLL_MS);
     }
   }
-  const boot = await deps.bootId();
   const journal = new Journal(config.stateDir, boot);
   let plan = await planRestore(deps, rts, journal, dryRun);
   for (let i = 0; plan.unsettled && i < SETTLE_TRIES; i++) {
