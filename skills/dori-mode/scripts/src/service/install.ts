@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Clock, Runner } from "../run.ts";
-import { limitWork } from "../work-slice.ts";
+import { LIMIT_WORK } from "../work-slice.ts";
 import { launchdFiles } from "./launchd.ts";
 import { starter, systemdFiles } from "./systemd.ts";
 import { markOf, type Service, ServiceError, servicesFor } from "./table.ts";
@@ -176,7 +176,7 @@ export async function install(all: readonly Service[], h: Host): Promise<string[
   const gone = written(h).filter((f) => !names.includes(f));
   const fresh = [...new Set([...changed, ...pending(h).filter((f) => names.includes(f))])];
   await refuseFromInside(h, [...new Set([...fresh, ...gone].map((f) => f.replace(SUFFIX[h.target], "")))]);
-  if (h.limited && h.target === "systemd") await limitWork(h.run);
+  if (h.limited && h.target === "systemd") await must(h, LIMIT_WORK);
   // Neither system makes the folder of a log file; without it the service does not start.
   for (const file of services.flatMap((s) => [s.out, s.err])) if (file) mkdirSync(dirname(file), { recursive: true });
   mkdirSync(h.dir, { recursive: true });

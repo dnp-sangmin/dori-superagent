@@ -7,6 +7,7 @@ import { realClock, run } from "./run.ts";
 import { type Host, install, render, type Target, uninstall, writeFiles } from "./service/install.ts";
 import { status } from "./service/status.ts";
 import { parseServices, type Service, ServiceError } from "./service/table.ts";
+import { workIsLimited } from "./work-slice.ts";
 
 /** Beside config.json, so DORI_CONFIG moves both. Absolute: every installed file names it as its owner. */
 const tablePath = (): string => resolve(dirname(configPath()), "services.json");
@@ -71,7 +72,7 @@ const thisHost = (limited: boolean): Host => {
 };
 
 export const service: Command = async ({ key: action, opt, need, config }) => {
-  const limited = config.laneScope !== undefined;
+  const limited = workIsLimited(config);
   const print = (lines: readonly string[]): void => lines.forEach((line) => console.log(line));
   try {
     if (action === "render") {

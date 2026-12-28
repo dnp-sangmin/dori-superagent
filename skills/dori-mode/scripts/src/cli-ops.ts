@@ -21,10 +21,10 @@ import { fetchHttp } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
 import { Reports } from "./reports.ts";
 import { canLaunch } from "./routing.ts";
-import { realClock, run } from "./run.ts";
+import { realClock, run, runtimesOf } from "./run.ts";
 import { syncRegistry } from "./sync.ts";
 import { formatVerifyPr, verifyPr } from "./verify-pr.ts";
-import { workPrefix } from "./work-slice.ts";
+import { workIsLimited, workPrefix } from "./work-slice.ts";
 import { Worklog } from "./worklog.ts";
 
 const sync: Command = async ({ values, deps }) => {
@@ -66,7 +66,7 @@ const verifyPrCommand: Command = async ({ key, positionals, opt, config }) => {
   process.exit(result.ok ? 0 : 2);
 };
 
-const heavy: Command = async ({ rest, config }) => {
+const heavy: Command = async ({ rest, config, deps: flow }) => {
   const deps: SlotDeps = {
     dir: `${config.stateDir}/heavy`,
     policy: {
@@ -103,9 +103,11 @@ const heavy: Command = async ({ rest, config }) => {
   const label = rest[0];
   const cmd = sep >= 0 ? rest.slice(sep + 1) : [];
   if (!label || label === "--" || !cmd.length) die("usage: dori heavy <label> -- <command ...> | dori heavy --status");
-  // Before the wait, so a limit that cannot be set is said at once.
+  // Before the wait, so a limit that cannot be set is said at once. A lane's work is the lane's, with a slice or without.
   const prefix =
-    config.laneScope && process.platform === "linux"
+    process.platform === "linux" &&
+    workIsLimited(config) &&
+    !(await flow.registry.bySession(runtimesOf(flow).selfAny(process.env)))
       ? await workPrefix(run, readFileSync("/proc/self/cgroup", "utf8"), deps.log)
       : [];
   const slot = await acquireSlot(deps, label ?? "");
