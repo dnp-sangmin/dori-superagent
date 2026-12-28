@@ -75,9 +75,15 @@ export class LeadWake {
   }
 
   private load(): WakeState {
-    return existsSync(this.file)
-      ? (JSON.parse(readFileSync(this.file, "utf8")) as WakeState)
-      : { offsets: {}, seen: [] };
+    const nothing: WakeState = { offsets: {}, seen: [] };
+    if (!existsSync(this.file)) return nothing;
+    try {
+      return JSON.parse(readFileSync(this.file, "utf8")) as WakeState;
+    } catch (e) {
+      // A power cut can leave the file empty. Lines given twice are better than a lead that hears nothing.
+      console.error(`WARN ${this.file}: ${e instanceof Error ? e.message : String(e)}; every line is given again`);
+      return nothing;
+    }
   }
 
   private write(file: string, text: string): void {

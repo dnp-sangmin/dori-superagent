@@ -77,8 +77,7 @@ export async function servicesDown(): Promise<string> {
     const { lines } = await status(readTable(), host);
     return lines.flatMap((line) => /^DOWN (\S+)/.exec(line)?.[1] ?? []).join(" ");
   } catch (e) {
-    if (e instanceof ServiceError) return `not checked: ${e.message}`;
-    throw e;
+    return `not checked: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 

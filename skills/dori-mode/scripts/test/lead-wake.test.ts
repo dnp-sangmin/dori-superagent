@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { servicesDown } from "../src/cli-service.ts";
 import { LeadWake, serviceNews } from "../src/lead-wake.ts";
@@ -75,6 +75,13 @@ describe("dori lead-wake", () => {
     expect(wake.look()).toEqual([dm("5.1")]);
   });
 
+  test("a place that was lost in a power cut gives every line again instead of none", () => {
+    write("inbound", dm("6.1"));
+    new LeadWake(state.dir).look();
+    writeFileSync(join(state.dir, "lead.json"), "");
+    expect(new LeadWake(state.dir).look()).toEqual([dm("6.1")]);
+  });
+
   test("one line longer than a piece does not block the file", () => {
     write("a", "x".repeat(40_000), "after");
     const wake = new LeadWake(state.dir);
@@ -97,6 +104,10 @@ test("services that are down are said when that changes, and a table that cannot
     process.env["DORI_CONFIG"] = join(state.dir, "config.json");
     expect(await servicesDown()).toBe("");
     writeFileSync(join(state.dir, "services.json"), "[{");
+    expect(await servicesDown()).toContain("not checked:");
+    // Not a file at all: any reason is said, none ends the reader.
+    rmSync(join(state.dir, "services.json"));
+    mkdirSync(join(state.dir, "services.json"));
     expect(await servicesDown()).toContain("not checked:");
   } finally {
     if (before === undefined) delete process.env["DORI_CONFIG"];

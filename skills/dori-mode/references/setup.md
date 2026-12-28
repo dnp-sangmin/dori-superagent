@@ -76,8 +76,8 @@ Then edit `~/.dori/config.json`: at least `runtime` (`"herdr"` or `"hc"`), `lead
 On a machine that stays on, run the watchers as services. They then outlive your session: what arrives while you are down or restarting is written, and you get it when you are back.
 
 1. Put the token in `~/.dori/slack-token`, and for a user token its `d` cookie in `~/.dori/slack-cookie`, both `chmod 600`. With a bot token leave out the cookie lines and the `dori.presence` row.
-2. Add the rows of `references/watchers.example.json` that you need to `~/.dori/services.json`, with your `stateDir` in the paths, and run `dori service install` (see `scripts.md`). A service gets only the environment in its row: add every `DORI_*` variable you have set, and what your hooks need, which `watch` and `freshness` run.
-3. Arm one persistent monitor, `dori lead-wake`, with the filter `^(INBOUND |LANE_|DEAD_PANE|UNRECOGNISED_PANE|HOST_GUARD|NUDGED|POSTED|NO-REPORT|PENDING-REPORT|STALE-REPORT|STALLED|JOURNAL-ERROR|WORKING-WHILE-PAUSED|SERVICES_|LEAD_WAKE_REPLACED)`.
+2. Add the rows of `references/watchers.example.json` that you need to `~/.dori/services.json`, with your `stateDir` in the paths, and run `dori service install` (see `scripts.md`). A service gets only the environment in its row: add every `DORI_*` variable you have set, and what your hooks need, which `watch` and `freshness` run. It reads `config.json`, the token and the cookie once, at its start; after a change restart it with `systemctl --user restart NAME`, on macOS `launchctl kickstart -k gui/$UID/NAME`.
+3. Arm one persistent monitor, `dori lead-wake`, with the filter `^(INBOUND |LANE_|DEAD_PANE|UNRECOGNISED_PANE|HOST_GUARD|NUDGED|POSTED|NO-REPORT|PENDING-REPORT|STALE-REPORT|STALLED|JOURNAL-ERROR|WORKING-WHILE-PAUSED|BLOCKED|WARN|SUPERVISION-ERROR|SERVICES_|LEAD_WAKE_REPLACED)`.
 
 Otherwise arm each as a persistent monitor in your own session. Never both: two of the same watcher act twice.
 
