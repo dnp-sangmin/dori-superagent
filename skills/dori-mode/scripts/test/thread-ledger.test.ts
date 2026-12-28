@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { underLock } from "../src/heavy-lock.ts";
 import { ThreadLedger } from "../src/messenger/thread-ledger.ts";
 import { withState } from "./fakes.ts";
 
@@ -37,22 +38,17 @@ test("a thread this ledger read further is not rewound by a file that lags behin
   expect(await watch.list()).toEqual([{ channel: "C1", rootTs: "1000.000100", seenTs: "1500.000100" }]);
 });
 
-test("threads that two processes record at the same time are all kept", async () => {
+test("a thread recorded while another writer is between its read and its write is kept", async () => {
   const file = fileOf("together");
-  const module = JSON.stringify(join(import.meta.dir, "../src/messenger/thread-ledger.ts"));
-  const recorder = (channel: string) =>
-    Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `const { ThreadLedger } = await import(${module});
-        const ledger = new ThreadLedger(${JSON.stringify(file)});
-        for (let i = 0; i < 500; i++) await ledger.record("${channel}", i + ".000100", i + ".000100");`,
-      ],
-      { env: process.env },
-    );
-  expect(await Promise.all([recorder("C1").exited, recorder("C2").exited])).toEqual([0, 0]);
-  expect(await new ThreadLedger(file).list()).toHaveLength(1000);
+  let recorded: Promise<void> | undefined;
+  await underLock(state.dir, async () => {
+    // The other writer has read an empty file. Without the lock this record lands now and is overwritten below.
+    recorded = new ThreadLedger(file).record("C2", "2000.000100", "2000.000100");
+    await Promise.race([recorded, Bun.sleep(300)]);
+    writeFileSync(file, JSON.stringify([{ channel: "C1", rootTs: "1000.000100", seenTs: "1000.000100" }]));
+  });
+  await recorded;
+  expect((await new ThreadLedger(file).list()).map((t) => t.channel)).toEqual(["C1", "C2"]);
 });
 
 test("a lock file that cannot be opened does not lose the record of a message already posted", async () => {
