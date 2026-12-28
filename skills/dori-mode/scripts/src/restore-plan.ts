@@ -110,6 +110,14 @@ export const planRestore = async (
     else toWake.push(found);
     return true;
   };
+  /** omo opens a session only from the folder it ran in. */
+  const wrongFolder = (lane: Lane, session: string): boolean => {
+    if (!sessionElsewhere(config.sessionsDir, cwdOf(lane), session)) return false;
+    fail(
+      `WRONG_FOLDER ${lane.key} is recorded in ${cwdOf(lane)}, its session in another folder; correct its cwd in the registry`,
+    );
+    return true;
+  };
   /** Looks at the terminal the registry names. True when the lane is settled there, whichever way; false to open it. */
   const settledIn = async (old: SessionRef, lane: Lane, session: string | undefined): Promise<boolean> => {
     // The roles are opened before the lanes, so one of them may have this lane's old id.
@@ -123,6 +131,7 @@ export const planRestore = async (
     }
     const hit: SessionHit = reused ? { id: "", via: "none" } : await resolveIn(old, lane);
     if (session && hit.id === session && isBare(old, table, hit.pid)) {
+      if (wrongFolder(lane, session)) return true;
       // Closed for a session that another process holds as well, the lane would end with no agent of its own.
       const second = runningAs(table, lane, session, hit.pid);
       if (second) {
@@ -218,10 +227,7 @@ export const planRestore = async (
       fail(
         `NO_SESSION ${lane.key} has no session of its own on record and none in its folder names it; reopen it by hand`,
       );
-    else if (sessionElsewhere(config.sessionsDir, cwdOf(lane), session))
-      fail(
-        `WRONG_FOLDER ${lane.key} is recorded in ${cwdOf(lane)}, its session in another folder; correct its cwd in the registry`,
-      );
+    else if (wrongFolder(lane, session)) return;
     else if (dryRun) lines.push(`WOULD_OPEN ${lane.key} session=${session}`);
     else toOpen.push({ lane, ...(old ? { ref: old } : {}), session });
   };

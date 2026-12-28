@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { closeLane } from "../src/done-flow.ts";
+import { closeLane, objectDone } from "../src/done-flow.ts";
 import { giveUpIds } from "../src/hc-labels.ts";
 import { adoptLane } from "../src/launch-adopt.ts";
 import { restoreLanes } from "../src/restore.ts";
 import { systemBootId } from "../src/restore-state.ts";
 import { run as realRun } from "../src/run.ts";
 import { sessionDirFor } from "../src/session-id.ts";
+import { hcSent } from "./fakes.ts";
 import { hcTerm } from "./hc-runner.ts";
 import { lane, plain, restoreWorld, type RestoreWorld, sid } from "./restore-world.ts";
 
@@ -209,4 +210,41 @@ test("a lane closed while its id is being looked at stays closed", async () => {
   };
   await giveUpIds({ ...d, run });
   expect(await d.registry.read("lane-1")).toMatchObject({ status: "closed", pane: "t71" });
+});
+
+test("an objection is not typed into a terminal that is another lane's by now", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.lane": "lane-9" } });
+  await w.register(lane(1, { status: "done-claimed" }));
+  await objectDone(w.deps(), lane(1, { status: "done-claimed" }), ["no PR"]);
+  expect(hcSent(w.world)).toEqual([]);
+  expect((await w.deps().registry.read("lane-1"))?.objection?.reasons).toEqual(["no PR"]);
+});
+
+test("an adopted lane that was reopened does not claim an unlabelled terminal that has its id later", async () => {
+  await w.register(lane(1, { adoptedLabel: "" }));
+  const d = w.deps();
+  await restoreLanes(d);
+  const moved = await d.registry.read("lane-1");
+  if (!moved?.sessionRef) throw new Error("lane-1 was not reopened");
+  w.world.terminals[moved.sessionRef.id] = hcTerm();
+  w.hands.table = "1 0 /sbin/init";
+  await closeLane(d, moved, "done");
+  expect(w.world.terminals[moved.sessionRef.id]?.state).toBe("live");
+});
+
+test("a run cut off before the registry knows the new terminal leaves one the next run closes, and nothing else", async () => {
+  w.world.terminals["t80"] = hcTerm({ status: null, foreground: { name: "zsh", argv: ["zsh"], pid: 80 } });
+  await w.register(lane(1));
+  const d = w.deps();
+  const registry: typeof d.registry = Object.create(d.registry);
+  registry.write = async () => {
+    throw new Error("killed here");
+  };
+  await restoreLanes({ ...d, registry });
+  const left = Object.keys(w.world.terminals).filter((id) => id !== "t80");
+  expect(left).toHaveLength(1);
+  expect((await restoreLanes(d)).lines[0]).toStartWith("WOKEN lane-1 ");
+  const live = Object.entries(w.world.terminals).filter(([, t]) => t.state === "live");
+  expect(live.map(([, t]) => t.labels["dori.lane"])).toEqual(expect.arrayContaining([undefined, "lane-1"]));
+  expect(live).toHaveLength(2);
 });

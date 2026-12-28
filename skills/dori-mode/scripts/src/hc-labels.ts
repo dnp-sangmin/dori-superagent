@@ -42,7 +42,7 @@ export const otherHolder = async (deps: FlowDeps, ref: SessionRef, lane: Lane): 
   // An adopted terminal keeps what it was opened as. Lanes adopted before that was written down have no model on record,
   // and are known by the closed lane the label names, or by their session.
   if (lane.adoptedLabel === openedAs(labels)) return undefined;
-  if (openedAs(labels) === "" && lane.model === undefined) return undefined;
+  if (openedAs(labels) === "" && lane.model === undefined && lane.adoptedLabel === undefined) return undefined;
   const { lanes } = await deps.registry.scan();
   const claims = (l: Lane) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(ref);
   const closed = lanes.some((l) => l.key === label && statusOf(l) === "closed");

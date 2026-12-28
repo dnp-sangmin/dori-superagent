@@ -104,6 +104,8 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
     ...kept,
     ...sessionFields(ref),
     session,
+    // Its terminal has its own label from here on, whatever the adopted one was opened as.
+    ...(latest.model === undefined ? { adoptedLabel: lane.key } : {}),
     history: [
       ...(latest.history ?? []),
       { at: iso(clock), status: statusOf(latest), note: `reopened in ${formatRef(ref)}` },

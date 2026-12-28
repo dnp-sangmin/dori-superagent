@@ -26,6 +26,8 @@ const BATCH = 3;
 const POLL_MS = 2_000;
 const SETTLED: ReadonlySet<string> = new Set(["idle", "working", "done", "blocked", "error"]);
 const RUNTIME_TRIES = 30;
+/** An agent gets at least as long to show as `dori launch` gives it. */
+const FIRST_CHECK_SECONDS = 20;
 const ARRIVE_TRIES = 10;
 const SETTLE_TRIES = 10;
 /** How many polls one run waits, over all its batches, for a busy machine: two minutes. */
@@ -101,9 +103,10 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
 
   const cwdOf = (lane: Lane): string => lane.cwd ?? config.defaultCwd;
   const opening: Opening = { deps, rts, journal, boot, homeOf };
+  const startupSeconds = Math.max(FIRST_CHECK_SECONDS, config.startupWaitSeconds);
   /** The status its agent settled on; undefined when none showed in time. `blocked` is an agent too: it waits at a prompt. */
   const settled = async ({ ref }: Placed): Promise<string | undefined> => {
-    const tries = Math.max(1, Math.ceil((config.startupWaitSeconds * 1_000) / POLL_MS));
+    const tries = Math.ceil((startupSeconds * 1_000) / POLL_MS);
     for (let i = 0; i < tries; i++) {
       const { status } = await statusLookup(rts, ref);
       if (status !== undefined && SETTLED.has(status)) return status;
@@ -162,7 +165,7 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
         return fail(`NOT_WOKEN ${up.lane.key} ${formatRef(up.ref)} is open and ${status}; look at its screen`);
       if (status === undefined)
         return fail(
-          `NOT_UP ${up.lane.key} ${formatRef(up.ref)} shows no agent after ${config.startupWaitSeconds} s; ${await dropEmpty(rts, up.ref)}`,
+          `NOT_UP ${up.lane.key} ${formatRef(up.ref)} shows no agent after ${startupSeconds} s; ${await dropEmpty(rts, up.ref)}`,
         );
       const now = await registry.read(up.lane.key);
       // Closed while its agent was starting: a close that had read the old record never saw this terminal.

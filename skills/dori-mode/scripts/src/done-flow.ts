@@ -53,7 +53,8 @@ export const objectDone = async (deps: FlowDeps, lane: Lane, reasons: readonly s
   const at = iso(deps.clock);
   await deps.registry.write(withStatus(lane, "not-done", reasons.join("; "), at, { objection: { at, reasons } }));
   const ref = sessionOf(lane);
-  if (ref)
+  // In another's terminal it would be read as that lane's; dori restore tells it with the wake text.
+  if (ref && !(await takenBy(deps, ref, lane)))
     await sendVerified(
       runtimesOf(deps),
       deps.clock,

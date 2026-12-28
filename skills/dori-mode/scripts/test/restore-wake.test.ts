@@ -139,16 +139,19 @@ test("a refused done claim whose reasons never arrived is told with the wake tex
   expect(refused[0]).toEndWith("not done: 'bun test' is (red); no PR; keep working, claim again when fixed.");
 });
 
-test("a lane on hc is told when the lead's id in its brief is not the lead's any more", async () => {
+test("a lane on hc is told the lead's terminal of today, or to send nothing when that is not the lead's", async () => {
   const wake = async (leadPane: string, n: number) => {
     await w.register(lane(n));
     const d = w.deps();
     await restoreLanes({ ...d, config: { ...d.config, leadPane } });
     return w.wakes().at(-1);
   };
-  expect(await wake("t1", 1)).toContain("report with dori report only");
+  expect(await wake("t1", 1)).toContain("report with dori report only"); // lane-1 itself has that id now
+  expect(await wake("t99", 2)).toContain("report with dori report only"); // gone
   w.world.terminals["t90"] = hcTerm({ labels: { "dori.role": "lead" } });
-  expect(await wake("t90", 2)).not.toContain("dori report");
+  expect(await wake("t90", 3)).toContain("The lead's terminal is t90 now");
+  w.world.terminals["t91"] = hcTerm(); // started by hand, so without a label
+  expect(await wake("t91", 4)).toContain("The lead's terminal is t91 now");
 });
 
 test("trouble that went away and came back is told to the lead again", async () => {

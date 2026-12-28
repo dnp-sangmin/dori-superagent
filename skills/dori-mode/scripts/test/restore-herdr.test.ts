@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { restoreLanes } from "../src/restore.ts";
-import { PS_ARGV } from "../src/session-id.ts";
+import { PS_ARGV, sessionDirFor } from "../src/session-id.ts";
 import { done, herdr, inPane, restoreWorld, type RestoreWorld, sessionPath, plain, sid } from "./restore-world.ts";
 
 // herdr keeps its pane ids over a restart and reopens the agents itself, as a bare `omo --session <file>`.
@@ -134,4 +136,15 @@ test("a closed omo that takes a while to end, with a child of the same name, is 
 
 test("the process table holds this user's processes only", () => {
   expect([...PS_ARGV].slice(0, 3)).toEqual(["ps", "-U", String(process.getuid?.())]);
+});
+
+test("a bare omo whose session is kept in another folder than the lane's is not closed", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const other = sessionDirFor(join(w.state.dir, "sessions"), "/elsewhere");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, `2026-01-01T11-30-00-000Z_${sid(1)}.jsonl`), "{}\n");
+  const r = await restoreLanes(herdr(w, [{ id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}` }]));
+  expect(r.exitCode).toBe(1);
+  expect(r.lines[0]).toStartWith("WRONG_FOLDER lane-1 is recorded in /repo");
+  expect(done(w, "close")).toEqual([]);
 });

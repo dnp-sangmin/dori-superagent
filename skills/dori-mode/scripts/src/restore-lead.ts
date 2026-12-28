@@ -30,6 +30,25 @@ const leadNews = (
   };
 };
 
+/**
+ * Who has the lead's terminal by now, when it is not the lead: hc gives old ids out again after a restart. A lead someone
+ * started by hand has no label, so a missing one says nothing.
+ */
+export const leadTakenBy = async (
+  { run, registry }: Pick<FlowDeps, "run" | "registry">,
+  lead: SessionRef,
+): Promise<string | undefined> => {
+  const taken = (await registry.scan()).lanes.find(
+    (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
+  );
+  if (taken) return `lane ${taken.key}`;
+  const role = await hcLabels(run, lead).then(
+    (labels) => labels?.["dori.role"],
+    () => "not readable",
+  );
+  return role === "lead" ? undefined : role;
+};
+
 /** The lead hears once what came back and what did not; a run that found every lane in place says nothing. */
 export const tellLead = async (
   { run, config, clock, registry }: FlowDeps,
@@ -45,17 +64,10 @@ export const tellLead = async (
   const text = [journal.owed, quiet || journal.owed?.includes(news) ? undefined : news].filter(Boolean).join(" ");
   if (!text) return;
   const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
-  // hc gives old ids out again: the lead's may be another role's or a lane's by now.
-  const role = await hcLabels(run, lead).then(
-    (labels) => labels?.["dori.role"],
-    () => "not readable",
-  );
-  const taken = (await registry.scan()).lanes.find(
-    (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
-  );
-  if (taken || (role !== undefined && role !== "lead")) {
+  const taken = await leadTakenBy({ run, registry }, lead);
+  if (taken) {
     journal.owed = text;
-    return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is ${taken ? `lane ${taken.key}` : role} now`);
+    return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is ${taken} now`);
   }
   // Whatever goes wrong here, the report of the run is still printed.
   const sent = await sendVerified(rts, clock, lead, text).catch(() => "failed" as const);
