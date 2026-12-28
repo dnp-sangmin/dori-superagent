@@ -1,3 +1,4 @@
+import { WORK_SLICE } from "../work-slice.ts";
 import { type Clock, dayName, markOf, parseClock, type Service, ServiceError } from "./table.ts";
 
 /** systemd reads `%` as a specifier everywhere, and `$` as a variable in a command line. */
@@ -42,7 +43,7 @@ function checkZone(s: Service): void {
   throw new ServiceError(`${s.name}: env.TZ ${JSON.stringify(zone)} is not a time zone such as Asia/Seoul`);
 }
 
-export function systemdFiles(s: Service, table: string): Record<string, string> {
+export function systemdFiles(s: Service, table: string, limited = false): Record<string, string> {
   checkZone(s);
   const { when } = s;
   const job = typeof when === "object";
@@ -61,6 +62,8 @@ export function systemdFiles(s: Service, table: string): Record<string, string> 
         : []),
       // By default one process over the memory limit ends the whole unit, its neighbours included.
       "OOMPolicy=continue",
+      // These two hold or start what outlives them: the terminal server, the lead.
+      ...(limited && !s.handsOver && !s.keepChildren ? [`Slice=${WORK_SLICE}`] : []),
       ...(s.handsOver ? ["ExitType=cgroup"] : []),
       ...(s.keepChildren ? ["KillMode=process"] : []),
       ...(s.cwd === undefined ? [] : [`WorkingDirectory=${path(s.cwd)}`]),

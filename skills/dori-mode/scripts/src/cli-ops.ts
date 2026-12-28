@@ -1,4 +1,5 @@
 /** dori sync, boot, verify-pr and the host loops: watch, freshness, dead-panes, guard, heavy, can-launch. */
+import { readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { bootCheck, envSlackCheck } from "./boot.ts";
@@ -23,6 +24,7 @@ import { canLaunch } from "./routing.ts";
 import { realClock, run } from "./run.ts";
 import { syncRegistry } from "./sync.ts";
 import { formatVerifyPr, verifyPr } from "./verify-pr.ts";
+import { workPrefix } from "./work-slice.ts";
 import { Worklog } from "./worklog.ts";
 
 const sync: Command = async ({ values, deps }) => {
@@ -101,9 +103,14 @@ const heavy: Command = async ({ rest, config }) => {
   const label = rest[0];
   const cmd = sep >= 0 ? rest.slice(sep + 1) : [];
   if (!label || label === "--" || !cmd.length) die("usage: dori heavy <label> -- <command ...> | dori heavy --status");
+  // Before the wait, so a limit that cannot be set is said at once.
+  const prefix =
+    config.laneScope && process.platform === "linux"
+      ? await workPrefix(run, readFileSync("/proc/self/cgroup", "utf8"), deps.log)
+      : [];
   const slot = await acquireSlot(deps, label ?? "");
   try {
-    const child = Bun.spawn(cmd, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
+    const child = Bun.spawn([...prefix, ...cmd], { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
     process.exitCode = await child.exited;
   } finally {
     releaseSlot(slot);

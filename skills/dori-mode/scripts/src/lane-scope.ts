@@ -40,23 +40,11 @@ export const startSlice = async (deps: FlowDeps, key: string, warnings: string[]
   // A dash creates a sub-slice. Hex keeps keys flat; a fresh suffix isolates repeated keys and starts counters at zero.
   const id = Buffer.from(key).toString("hex") + crypto.randomUUID().replaceAll("-", "");
   const unit = `${parent}-${id}.slice`;
-  const check = async (prefix: string[]) => {
-    const result = await deps.run([...prefix, "sh", "-c", "command -v choom || true"], { timeoutMs: 5000 });
-    if (result.code === 124) throw new Error(`laneScope probe timed out: ${result.err}`);
-    return result;
-  };
-  let prefix = scopePrefix(unit, true);
-  let probe = await check(prefix);
-  // Older managers may accept the scope but not OOMPolicy. Use only the flags that worked.
-  if (probe.code !== 0 && probe.code !== 127) {
-    prefix = scopePrefix(unit, false);
-    probe = await check(prefix);
-  }
-  if (probe.code !== 0) {
+  const prefix = await scopeIn(deps.run, unit);
+  if (!prefix) {
     warnings.push("LANE_SCOPE_WARNING systemd user scopes unavailable; launching without limits");
     return;
   }
-  if (probe.out) prefix.push("choom", "-n", "500", "--");
   const ctl = async (...args: string[]): Promise<string> => {
     const r = await deps.run(["systemctl", "--user", ...args], { timeoutMs: 5000 });
     if (r.code !== 0) throw new Error(`laneScope ${args[0]} failed: ${r.err}`);
@@ -86,6 +74,24 @@ export const startSlice = async (deps: FlowDeps, key: string, warnings: string[]
   } catch (error) {
     throw new Error(`${String(error)}; ${await stopSlice(deps.run, unit)}`, { cause: error });
   }
+};
+
+/** The argv that runs a command in a slice, first in line when memory runs out; undefined without systemd user scopes. */
+export const scopeIn = async (run: Runner, unit: string): Promise<string[] | undefined> => {
+  const check = async (prefix: string[]) => {
+    const result = await run([...prefix, "sh", "-c", "command -v choom || true"], { timeoutMs: 5000 });
+    if (result.code === 124) throw new Error(`laneScope probe timed out: ${result.err}`);
+    return result;
+  };
+  let prefix = scopePrefix(unit, true);
+  let probe = await check(prefix);
+  // Older managers may accept the scope but not OOMPolicy. Use only the flags that worked.
+  if (probe.code !== 0 && probe.code !== 127) {
+    prefix = scopePrefix(unit, false);
+    probe = await check(prefix);
+  }
+  if (probe.code !== 0) return;
+  return probe.out ? [...prefix, "choom", "-n", "500", "--"] : prefix;
 };
 
 const scopePrefix = (unit: string, policy: boolean): string[] => [

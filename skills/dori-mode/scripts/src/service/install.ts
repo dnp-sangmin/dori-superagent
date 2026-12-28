@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Clock, Runner } from "../run.ts";
+import { limitWork } from "../work-slice.ts";
 import { launchdFiles } from "./launchd.ts";
 import { starter, systemdFiles } from "./systemd.ts";
 import { markOf, type Service, ServiceError, servicesFor } from "./table.ts";
@@ -26,6 +27,8 @@ export type Host = {
   readonly user: string;
   /** The machine's time zone, when it is known. */
   readonly zone?: string | undefined;
+  /** `laneScope` is set: under systemd the services share one memory limit beside the lanes. */
+  readonly limited?: boolean;
   /** This process: its id, and on Linux the control group it runs in. */
   readonly pid: number;
   readonly cgroup?: string | undefined;
@@ -35,12 +38,12 @@ export type Host = {
 
 export const render = (
   services: readonly Service[],
-  { target, home, table, zone }: Pick<Host, "target" | "home" | "table" | "zone">,
+  { target, home, table, zone, limited }: Pick<Host, "target" | "home" | "table" | "zone" | "limited">,
 ): Record<string, string> =>
   Object.assign(
     {},
     ...servicesFor(services, target === "launchd" ? "darwin" : "linux", home).map((s) =>
-      target === "launchd" ? launchdFiles(s, table, zone) : systemdFiles(s, table),
+      target === "launchd" ? launchdFiles(s, table, zone) : systemdFiles(s, table, limited),
     ),
   );
 
@@ -173,6 +176,7 @@ export async function install(all: readonly Service[], h: Host): Promise<string[
   const gone = written(h).filter((f) => !names.includes(f));
   const fresh = [...new Set([...changed, ...pending(h).filter((f) => names.includes(f))])];
   await refuseFromInside(h, [...new Set([...fresh, ...gone].map((f) => f.replace(SUFFIX[h.target], "")))]);
+  if (h.limited && h.target === "systemd") await limitWork(h.run);
   // Neither system makes the folder of a log file; without it the service does not start.
   for (const file of services.flatMap((s) => [s.out, s.err])) if (file) mkdirSync(dirname(file), { recursive: true });
   mkdirSync(h.dir, { recursive: true });

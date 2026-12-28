@@ -60,6 +60,25 @@ describe("systemd", () => {
     expect(restarted()).toEqual(["systemctl --user restart --no-block w.service"]);
   });
 
+  test("with lane limits the services share one of their own, set before they start; what holds the lead stays out", async () => {
+    const herdr = { name: "herdr", run: ["/bin/herdr"], when: "always", handsOver: true };
+    const roles = { name: "roles", run: ["/bin/dori"], when: "login", keepChildren: true };
+    const both = table(watch, weekly, herdr, roles);
+    const inSlice = () =>
+      readdirSync(host.dir).filter((f) =>
+        readFileSync(join(host.dir, f), "utf8").includes("\nSlice=dori-work.slice\n"),
+      );
+    await install(both, host);
+    expect(inSlice()).toEqual([]);
+    expect(calls.join()).not.toContain("dori-work");
+    calls = [];
+    await install(both, { ...host, limited: true });
+    expect(inSlice().sort()).toEqual(["w.service", "weekly.service"]);
+    const limit = calls.indexOf("systemctl --user set-property dori-work.slice MemoryMax=10%");
+    expect(limit).toBeGreaterThanOrEqual(0);
+    expect(limit).toBeLessThan(calls.findIndex((c) => c.includes("restart")));
+  });
+
   test("an install that failed part way is UNFINISHED, and the next one still restarts what it wrote", async () => {
     await install(table(watch), host);
     broken = ["systemctl --user daemon-reload"];

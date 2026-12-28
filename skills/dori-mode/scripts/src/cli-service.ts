@@ -46,7 +46,7 @@ const ownCgroup = (): string | undefined => {
   }
 };
 
-const thisHost = (): Host => {
+const thisHost = (limited: boolean): Host => {
   const target: Target | undefined = { darwin: "launchd" as const, linux: "systemd" as const }[
     process.platform as string
   ];
@@ -62,6 +62,7 @@ const thisHost = (): Host => {
     uid,
     user: username,
     zone: machineZone(),
+    limited,
     pid: process.pid,
     cgroup: ownCgroup(),
     run,
@@ -69,20 +70,21 @@ const thisHost = (): Host => {
   };
 };
 
-export const service: Command = async ({ key: action, opt, need }) => {
+export const service: Command = async ({ key: action, opt, need, config }) => {
+  const limited = config.laneScope !== undefined;
   const print = (lines: readonly string[]): void => lines.forEach((line) => console.log(line));
   try {
     if (action === "render") {
       const target = need("target");
       if (target !== "launchd" && target !== "systemd") return die("--target must be launchd or systemd");
       const zone = process.platform === "darwin" ? machineZone() : undefined;
-      const files = render(readTable(), { target, home: opt("home") ?? homedir(), table: tablePath(), zone });
+      const files = render(readTable(), { target, home: opt("home") ?? homedir(), table: tablePath(), zone, limited });
       writeFiles(need("out"), files);
       print(Object.keys(files).sort());
-    } else if (action === "install") print(await install(readTable(), thisHost()));
-    else if (action === "uninstall") print(await uninstall(thisHost()));
+    } else if (action === "install") print(await install(readTable(), thisHost(limited)));
+    else if (action === "uninstall") print(await uninstall(thisHost(limited)));
     else if (action === "status") {
-      const r = await status(readTable(), thisHost());
+      const r = await status(readTable(), thisHost(limited));
       print(r.lines);
       if (!r.ok) process.exitCode = 1;
     } else
