@@ -156,6 +156,23 @@ describe("systemd", () => {
     expect(await status(table(watch), host)).toMatchObject({ ok: true });
   });
 
+  test("a unit systemd could not load loses its file; one it cannot stop for another reason keeps it", async () => {
+    await install(table(watch, weekly), host);
+    const run = host.run;
+    const why = { text: "Unit weekly.timer not loaded." };
+    const refusing: Host = {
+      ...host,
+      run: async (argv) =>
+        argv.includes("disable") && argv.includes("weekly.timer") ? { code: 1, out: "", err: why.text } : run(argv),
+    };
+    why.text = "Access denied";
+    await expect(uninstall(refusing)).rejects.toThrow("weekly.timer: Access denied");
+    expect(readdirSync(host.dir)).toContain("weekly.timer");
+    why.text = "Failed to stop weekly.timer: Unit weekly.timer not loaded.";
+    expect(await uninstall(refusing)).toEqual(["SERVICES 0 removed=3"]);
+    expect(readdirSync(host.dir)).toEqual([]);
+  });
+
   test("lingering off is said with the line that turns it on", async () => {
     const off: Host = { ...host, run: async (argv) => answer(argv[0] === "loginctl" ? "no" : "") };
     expect((await install(all, off)).at(-1)).toContain("sudo loginctl enable-linger d");
