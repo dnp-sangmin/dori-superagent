@@ -197,3 +197,35 @@ test("structured lanes never fall back to unrelated pane report text", async () 
   expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["no-report"]);
   expect(world.calls.some((call) => call[0] === "notify")).toBe(false);
 });
+
+const PROVIDER_FAILED =
+  " The model provider could not complete the request after 5 retries (network error).\n Cache hit 0.0%, 0.0s\n";
+const FAILED_TURN = `${PROVIDER_FAILED}❯ \n/tmp/w • 5.4K/200K\nfailed · provider_error\n`;
+const CAPPED = " Warning: Goal continuation blocked: continuation cap reached. Send any message to resume.\n";
+const CAPPED_GOAL = "❯ \n/tmp/w • 16K/200K\nGoal blocked: continuation cap reached waiting_human · goal_blocked\n";
+
+test.each([
+  ["a turn the provider failed", FAILED_TURN, 3],
+  ["a goal that gave up on the provider", PROVIDER_FAILED + CAPPED + CAPPED_GOAL, 3],
+  ["a goal that gave up on something else", " Done.\n" + CAPPED + CAPPED_GOAL, 0],
+  [
+    "a goal the lane blocked itself",
+    PROVIDER_FAILED + "❯ \nGoal blocked: needs a decision waiting_human · goal_blocked\n",
+    0,
+  ],
+  ["a failed compaction", `Error: compaction failed\n${FAILED_TURN}`, 0],
+  ["a plain idle prompt", "❯ ", 0],
+])("%s: woken at most once per nudgeAfterMin", async (_name, screen, times) => {
+  reports.report(lane.key, "milestone", "started", T0);
+  const world = newWorld();
+  world.screen = screen;
+  const clock = fakeClock(T0);
+  const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20 });
+  await deps.registry.write({ ...lane, status: "working" });
+  let nudged = 0;
+  for (let min = 5; min <= 75; min += 5) {
+    clock.at = T0 + min * MIN;
+    nudged += (await freshnessTick(deps, "/home/test")).filter((act) => act.kind === "nudged").length;
+  }
+  expect(nudged).toBe(times);
+});

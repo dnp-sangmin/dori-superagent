@@ -100,6 +100,32 @@ export const parseEvent = (line: string, key: string): LaneEvent => {
 // One O_APPEND write per event: concurrent lane/lead writers cannot overwrite
 // each other's state. The last event is the persisted progress state; no
 // second mutable snapshot can race with this journal or registry done claims.
+const COMPACTION_FAILED =
+  /compaction (?:failed|failure|error)|failed to compact|error (?:during|in) compaction|auto-?compaction failed/gi;
+
+const inputAt = (visible: string): number => [...visible.matchAll(/^\s*❯/gm)].at(-1)?.index ?? visible.length;
+/**
+ * The lane's turn ended because the model provider failed, and any message starts it again. omo says so under its input:
+ * `failed · provider_error`, or, once a goal gave up trying, that goal's cap with the provider's error as the last thing
+ * said above the input. A failed compaction is not this: a message cannot restart it.
+ */
+export const stoppedByProvider = (screen: string): boolean => {
+  const visible = Bun.stripANSI(screen);
+  if (visible.search(COMPACTION_FAILED) >= 0) return false;
+  const at = inputAt(visible);
+  const footer = visible.slice(at);
+  if (footer.includes("failed · provider_error")) return true;
+  const last = visible
+    .slice(0, at)
+    .split("\n")
+    .filter((row) => row.trim())
+    .slice(-8)
+    .join("\n");
+  return (
+    footer.includes("Goal blocked: continuation cap reached") && last.includes("The model provider could not complete")
+  );
+};
+
 export class Reports {
   constructor(readonly stateDir: string) {}
 
@@ -173,10 +199,7 @@ export class Reports {
     const workingAt = lastAt(/^\s*[^\w\n]*(?:Working|Running)\b/gim);
     const working = workingAt >= 0;
     // A failure counts only when no Working line follows it: an old error left on screen above a recovered lane is history.
-    const failed =
-      lastAt(
-        /compaction (?:failed|failure|error)|failed to compact|error (?:during|in) compaction|auto-?compaction failed/gi,
-      ) > workingAt;
+    const failed = lastAt(COMPACTION_FAILED) > workingAt;
     const idle = /^\s*[❯>]\s*$/m.test(visible);
     const stale = now - Date.parse(progress.lastReport?.at ?? progress.lastEvent.at) >= staleAfterMs;
     const state =
