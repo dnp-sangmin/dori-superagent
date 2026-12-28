@@ -212,7 +212,8 @@ export class Reports {
       return at;
     };
     const workingAt = lastAt(/^\s*[^\w\n]*(?:Working|Running)\b/gim);
-    const working = workingAt >= 0;
+    // Output such as "running 5 tests" stays on the screen of a lane that its model provider stopped.
+    const working = workingAt >= 0 && !stoppedByProvider(screen);
     // A failure counts only when no Working line follows it: an old error left on screen above a recovered lane is history.
     const failed = lastAt(COMPACTION_FAILED) > workingAt;
     const idle = /^\s*[❯>]\s*$/m.test(visible);

@@ -34,6 +34,7 @@ const wakes = async (screen: string, status: string): Promise<string[][]> => {
 
 test.each([
   ["a turn the provider failed", "error", PROVIDER_FAILED + box("", FAILED)],
+  ["one with a test run still on its screen", "error", " running 5 tests\n" + PROVIDER_FAILED + box("", FAILED)],
   ["a goal that gave up on the provider", "blocked", PROVIDER_FAILED + CAPPED + box("", CAP)],
 ])("%s is told to go on once per nudgeAfterMin, by force", async (_name, status, screen) => {
   const sends = await wakes(screen, status);
