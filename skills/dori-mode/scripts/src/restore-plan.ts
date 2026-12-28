@@ -27,6 +27,8 @@ export type Plan = {
   readonly toWake: Found[];
   readonly lines: string[];
   readonly failed: boolean;
+  /** A terminal names an agent that has no process, and what is in front there cannot be read yet: worth another look. */
+  readonly unsettled: boolean;
 };
 
 export const planRestore = async (
@@ -38,6 +40,7 @@ export const planRestore = async (
   const { config } = deps;
   const lines: string[] = [];
   let failed = false;
+  let unsettled = false;
   const fail = (line: string): void => {
     failed = true;
     lines.push(line);
@@ -100,7 +103,14 @@ export const planRestore = async (
     }
     const cmd = table.find((p) => p.pid === hit.pid)?.cmd ?? "";
     const proved = hit.via === "argv" || hit.via === "child-env";
-    if (agent !== undefined) {
+    // Right after its server restarts herdr still names the agents it remembers. The processes say what is there.
+    let shown = agent !== undefined;
+    if (shown && hit.pid === undefined) {
+      const seen = await rts.for(old).probe(old);
+      if (seen.foreground === undefined) unsettled = true;
+      else if (seen.shellInFront) shown = false;
+    }
+    if (shown) {
       const ours =
         (session !== undefined && hit.id === session) ||
         names(cmd, lane, session) ||
@@ -138,5 +148,5 @@ export const planRestore = async (
     else if (dryRun) lines.push(`WOULD_OPEN ${lane.key} session=${session}`);
     else toOpen.push({ lane, ref: old, session });
   }
-  return { toOpen, toWake, lines, failed };
+  return { toOpen, toWake, lines, failed, unsettled };
 };

@@ -13,10 +13,10 @@ import { LockHeldError, underLock } from "./heavy-lock.ts";
 import { quoteForPane } from "./launch-footer.ts";
 import { resumeGoal } from "./pause.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
-import { type Found, isBare, planRestore } from "./restore-plan.ts";
+import { clearOld } from "./restore-clear.ts";
+import { type Found, planRestore } from "./restore-plan.ts";
 import { busy, Journal, leadNews } from "./restore-state.ts";
 import { iso, runtimesOf } from "./run.ts";
-import { procTable, resolveSession } from "./session-id.ts";
 import { sendVerified, statusLookup } from "./sessions.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
 
@@ -24,8 +24,8 @@ import { laneLaunchEnv } from "./slack-token.ts";
 const BATCH = 3;
 const POLL_MS = 2_000;
 const RUNTIME_TRIES = 30;
-const EXIT_TRIES = 15;
 const ARRIVE_TRIES = 10;
+const SETTLE_TRIES = 10;
 /** How many polls one run waits, over all its batches, for a busy machine: two minutes. */
 const BUSY_TRIES = 60;
 
@@ -80,7 +80,11 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
   }
   const boot = await deps.bootId();
   const journal = new Journal(config.stateDir, boot);
-  const plan = await planRestore(deps, rts, journal, dryRun);
+  let plan = await planRestore(deps, rts, journal, dryRun);
+  for (let i = 0; plan.unsettled && i < SETTLE_TRIES; i++) {
+    await clock.sleep(POLL_MS);
+    plan = await planRestore(deps, rts, journal, dryRun);
+  }
   const lines = plan.lines;
   let failed = plan.failed;
   const fail = (line: string): void => {
@@ -90,34 +94,6 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
   if (dryRun) return { exitCode: failed ? 1 : 0, lines };
 
   const cwdOf = (lane: Lane): string => lane.cwd ?? config.defaultCwd;
-  /**
-   * herdr keeps pane ids over a restart and brings the agents back one after another. So the lane's old pane is closed
-   * before its session is opened, whether the bare omo is in it already or only a shell. Other runtimes hand old ids out
-   * again, so there an old id proves nothing and is not touched.
-   */
-  const clearOld = async ({ lane, ref: old, session }: Found): Promise<void> => {
-    const seen = await rts.for(old).probe(old);
-    if (seen.status === "gone") return;
-    const table = await procTable(deps.run);
-    const hit = await resolveSession(old, cwdOf(lane), table, { run: deps.run, rts, sessionsDir: config.sessionsDir });
-    const bare = hit.id === session && isBare(old, table, hit.pid);
-    if (hit.id === session && !bare) throw new Error(`its session runs in ${formatRef(old)} by now; left alone`);
-    const others = (await registry.scan()).lanes.some(
-      (l) =>
-        l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(old),
-    );
-    if (old.runtime !== "herdr" || old.id === config.leadPane || others) return;
-    if (bare && (seen.status === "working" || seen.status === "blocked"))
-      throw new Error(`BARE in ${formatRef(old)} and ${seen.status} by now; left alone`);
-    if (!bare && !seen.shellInFront) throw new Error(`something else runs in ${formatRef(old)}; look at it by hand`);
-    await rts.for(old).close(old);
-    if (!bare) return;
-    for (let i = 0; i < EXIT_TRIES; i++) {
-      if (!(await procTable(deps.run)).some((p) => p.pid === hit.pid)) return;
-      await clock.sleep(POLL_MS);
-    }
-    throw new Error(`pid ${hit.pid} still holds the session after its pane was closed`);
-  };
   /** The lane as it is now: a batch can come minutes after the plan, and a close or a pause in between holds. */
   const current = async ({ lane, ref }: Found): Promise<Lane> => {
     const now = await registry.read(lane.key);
@@ -138,7 +114,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     const spec = { name: lane.key, role: "lane", container: "tab", cwd: cwdOf(lane), env, model } as const;
     const ref = await runtime.create(config.laneWorkspace ? { ...spec, group: config.laneWorkspace } : spec);
     try {
-      await clearOld(found);
+      await clearOld(deps, rts, found);
     } catch (e) {
       await runtime.close(ref, "container");
       throw e;

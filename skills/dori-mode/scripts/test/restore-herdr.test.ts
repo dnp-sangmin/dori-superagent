@@ -64,6 +64,26 @@ test("a lane whose run was cut off while its omo was starting is waited for and 
   expect(done(w, "run")).toHaveLength(1);
 });
 
+test("an agent herdr only remembers after its restart is not a live lane, and a pane it cannot read yet is looked at again", async () => {
+  await w.register(inPane(1, "w1:p1"), inPane(2, "w1:p2"));
+  const d = herdr(w, [
+    { id: "w1:p1", remembered: true },
+    { id: "w1:p2", remembered: true },
+  ]);
+  let unreadable = 3;
+  const run: typeof d.run = async (argv, opts) =>
+    argv[2] === "process-info" && argv[4] === "w1:p2" && unreadable-- > 0
+      ? { code: 1, out: "", err: "timeout" }
+      : d.run(argv, opts);
+
+  const r = await restoreLanes({ ...d, run });
+
+  expect({ ...r, lines: r.lines.sort() }).toEqual({
+    exitCode: 0,
+    lines: ["WOKEN lane-1 herdr:w1:p51", "WOKEN lane-2 herdr:w1:p52"],
+  });
+});
+
 test("a bare omo that starts a turn after the plan was made is not closed", async () => {
   await w.register(inPane(1, "w1:p1"));
   const pane = { id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}`, status: "idle" };

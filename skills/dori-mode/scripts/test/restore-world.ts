@@ -91,12 +91,14 @@ export const restoreWorld = () => {
 };
 export type RestoreWorld = ReturnType<typeof restoreWorld>;
 
+type HerdrPane = {
+  id: string;
+  cmd?: string;
+  status?: string;
+  /** Named as an agent by herdr, with no process. */ remembered?: boolean;
+};
 /** herdr after its server restarted: the same pane ids, and in them what herdr itself put there. */
-export const herdr = (
-  w: RestoreWorld,
-  panes: { id: string; cmd?: string; status?: string }[],
-  slow = { start: false },
-) => {
+export const herdr = (w: RestoreWorld, panes: HerdrPane[], slow = { start: false }) => {
   let next = 1;
   const pid = (id: string) => 1_000 + Number(id.split("p")[1]);
   const base = w.deps();
@@ -113,13 +115,15 @@ export const herdr = (
       };
     const [, noun, verb, id] = argv;
     const pane = panes.find((p) => p.id === (verb === "process-info" ? argv[4] : id));
-    const shown = (p: { id: string; cmd?: string; status?: string }) => ({
+    const shown = (p: HerdrPane) => ({
       pane_id: p.id,
       workspace_id: "w1",
-      ...(p.cmd && !slow.start ? { agent: "pi", agent_status: p.status ?? "idle" } : { agent_status: "unknown" }),
+      ...((p.cmd && !slow.start) || p.remembered
+        ? { agent: "pi", agent_status: p.status ?? "idle" }
+        : { agent_status: "unknown" }),
     });
     if (noun === "tab" && verb === "create") {
-      const made = { id: `w1:p5${next++}` };
+      const made: HerdrPane = { id: `w1:p5${next++}` };
       panes.push(made);
       return ok({ root_pane: { pane_id: made.id, workspace_id: "w1" }, tab: { tab_id: "w1:t9" } });
     }
