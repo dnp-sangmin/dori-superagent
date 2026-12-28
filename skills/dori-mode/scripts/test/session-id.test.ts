@@ -49,7 +49,8 @@ test("a long command line is read whole when COLUMNS is in the environment", asy
   const agent = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1e6)", "x".repeat(200), last]);
   const narrow: Runner = async (argv) => {
     const p = Bun.spawn([...argv], { env: { ...process.env, COLUMNS: "80" } });
-    return { code: await p.exited, out: await new Response(p.stdout).text(), err: "" };
+    const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+    return { code, out, err: "" };
   };
   try {
     expect((await procTable(narrow)).find((p) => p.pid === agent.pid)?.cmd).toEndWith(last);
