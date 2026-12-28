@@ -37,6 +37,7 @@ Needs: Bun 1.5.0+, herdr or hc, git, and the GitHub CLI (`gh`) for `merged`/`clo
 | `heavyMinSlots`, `heavyMaxSlots`, `heavyJobMemGb`, `heavyMaxLoad` | 1, 4, 4, 80 | `heavy` (the old `heavySlots` is read as `heavyMaxSlots`) |
 | `deadPanePatterns` | `has stopped`, `no suitable jobs` | `dead-panes` |
 | `guard` | load 150/80, 20% memory, 50 GB disk, 20 panes | `guard` |
+| `answerRight` | none | `send`, `inbound slack`, `presence slack`, `right`: `"required"` lets this machine write to Slack only while it holds the answer right (see `dori right`). Set it on both machines of a move before the second one starts; without it a machine always answers |
 | `hooks.threadReply`, `hooks.threadDone` | none | `freshness`, `close` |
 | `hooks.transcribe` | none | `transcribe` (argv with `{file}`, prints the text) |
 | `supervision` | no ceilings by default (set wallMinutes, tokens or costUsd to enable); hung after 20 min | `freshness`, `launch`, `close` (see Supervision below) |
@@ -194,6 +195,20 @@ Prints `INBOUND <source> <chat> <thread> <update-id> mid=<message_id> <from> <te
 - edits arrive too: `edited_message` updates are polled and printed as their own `edit` kind, carrying the edited text;
 - env ids are validated at start — `DORI_TELEGRAM_OWNER_ID`, `DORI_TELEGRAM_GROUP_ID` and `DORI_TELEGRAM_TOPIC_ID` must match `/^-?\d+$/` after trimming; empty, whitespace-only, `1e3` and `0x10` are refused with an error naming the variable;
 - reuses the bot token the skill already stores (`DORI_TELEGRAM_TOKEN`).
+
+### `dori right [give <machine> [--wait SECONDS] [--lead-idle] | take <file> | take --alone | drop]`
+For a move to another machine, where two Doris with one Slack account run at the same time for a while. Exactly one of them may answer. With `answerRight: "required"`, every call that writes to Slack is refused with `NO_ANSWER_RIGHT` on a machine that does not hold the right, and `inbound slack` there prints `INBOUND_WAITING` and neither reads nor marks anything. A new machine starts without the right. Telegram and Discord are not covered, nor is a helper that posts by itself instead of through `dori send`.
+
+```text
+first machine    dori right take --alone        once, before the second machine starts
+new machine      dori right                     prints its name
+first machine    dori right give <name>         prints a file; from here nobody answers
+new machine      dori right take <file>         after copying the file over
+```
+
+`give` stops reading, waits until `leadPane` has been idle on two looks 5 seconds apart, at most `--wait` seconds (300), waits for the posts under way, and writes the file, which also says how far every followed thread was read. The new machine reads on from there, so what was written in between is answered once, by it. If the lead does not get idle in time, nothing has changed. Without `leadPane`, look yourself and pass `--lead-idle`.
+
+A `give` or `take` that was cut off is run again. Cut off anywhere, it leaves nobody answering, never two. A file that was used, or that is older than the last move, is refused. If the machine that holds the right is gone for good, `take --alone` on the other one is your word that it no longer runs; run `drop` on it before its Dori starts again. The machine's name comes from its own id (`/etc/machine-id`, or the hardware id on macOS), so a copied home folder does not bring the right along. A container often has no `/etc/machine-id`: write 32 random hex digits there.
 
 ### `dori transcribe <audio-file>`
 Runs `hooks.transcribe` and prints the transcript. A failed or empty transcription is an error, never an empty message.
