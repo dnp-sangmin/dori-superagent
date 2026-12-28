@@ -19,6 +19,7 @@ async function twoThreads(name: string, refuse: Record<string, string>) {
       ? JSON.parse(raw)
       : Object.fromEntries(new URLSearchParams(raw));
     const error = refuse[String(p["ts"])] ?? refuse[method];
+    if (error === "NETWORK") throw new Error("NETWORK");
     const reply = {
       ts: String(Number(p["ts"]) + 1),
       thread_ts: p["ts"],
@@ -58,19 +59,25 @@ test("a thread Slack no longer has is named once and dropped; the threads after 
 });
 
 test("a thread this token cannot read now is skipped and kept: it is read again once it can be", async () => {
-  const s = await twoThreads("left", { "100.1": "not_in_channel" });
+  const s = await twoThreads("left", { "100.1": "missing_scope" });
   const { poll } = s.process();
   expect(await poll()).toEqual(["reply in 200.1"]);
   delete s.refuse["100.1"];
   expect(await poll()).toEqual(["reply in 100.1"]);
 });
 
-test("a refused token fails the whole poll, and nothing it had read is lost", async () => {
-  const s = await twoThreads("token", { "200.1": "token_revoked" });
-  const { poll } = s.process();
-  await expect(poll()).rejects.toThrow("token_revoked");
-  delete s.refuse["200.1"];
-  expect(await poll()).toEqual(["reply in 100.1", "reply in 200.1"]);
+test("any other failure fails the whole poll, and nothing it had read is lost", async () => {
+  for (const [name, why] of [
+    ["service", "internal_error"],
+    ["token", "token_revoked"],
+    ["network", "NETWORK"],
+  ] as const) {
+    const s = await twoThreads(name, { "200.1": why });
+    const { poll } = s.process();
+    await expect(poll()).rejects.toThrow(why);
+    delete s.refuse["200.1"];
+    expect(await poll()).toEqual(["reply in 100.1", "reply in 200.1"]);
+  }
 });
 
 test("a process that ends before it printed leaves the replies for the next one", async () => {

@@ -98,20 +98,13 @@ export const writeInbound = (
   for (const i of split.rest) out(formatSlackInbound(i));
 };
 
-/** Slack's answers about the token or its limits: every thread would get the same, so the poll fails loudly instead. */
-const NOT_THIS_THREAD: ReadonlySet<string> = new Set([
-  "invalid_auth",
-  "not_authed",
-  "account_inactive",
-  "token_revoked",
-  "token_expired",
-  "missing_scope",
-  "ratelimited",
+/** Slack's reasons that concern one conversation, so the others can still be read. Any other failure fails the poll. */
+const ABOUT_ONE_THREAD: ReadonlySet<string> = new Set([
+  "thread_not_found",
+  "channel_not_found",
+  "not_in_channel",
+  "missing_scope", // granted per kind of conversation: channels, groups, DMs
 ]);
-
-/** Slack's reason when it refuses one thread; undefined for a failure that is not about the thread. */
-const threadRefusal = (e: unknown): string | undefined =>
-  e instanceof MessengerError && e.status === 200 && e.code && !NOT_THIS_THREAD.has(e.code) ? e.code : undefined;
 
 export const pollSlackInbound = async (
   slack: Slack,
@@ -168,8 +161,8 @@ export const pollSlackInbound = async (
         limit: 50,
       })) as typeof r;
     } catch (e) {
-      const why = threadRefusal(e);
-      if (why === undefined) throw e;
+      const why = e instanceof MessengerError ? e.code : undefined;
+      if (why === undefined || !ABOUT_ONE_THREAD.has(why)) throw e;
       const dead = why === "thread_not_found";
       if (dead) gone.push(t);
       opts.warn?.(
