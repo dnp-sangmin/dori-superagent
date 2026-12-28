@@ -1,0 +1,71 @@
+import { readFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { type Command, die } from "./cli-context.ts";
+import { configPath } from "./config.ts";
+import { realClock, run } from "./run.ts";
+import { type Host, install, render, status, type Target, uninstall, writeFiles } from "./service/install.ts";
+import { parseServices, type Service, ServiceError } from "./service/table.ts";
+
+/** Beside config.json, so DORI_CONFIG moves both. */
+const tablePath = (): string => join(dirname(configPath()), "services.json");
+
+const readTable = (): Service[] => {
+  const path = tablePath();
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    throw new ServiceError(`${path} does not exist; references/services.example.json shows one`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (e) {
+    throw new ServiceError(`${path} is not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return parseServices(value);
+};
+
+const thisHost = (): Host => {
+  const target: Target | undefined = { darwin: "launchd" as const, linux: "systemd" as const }[
+    process.platform as string
+  ];
+  if (target === undefined) throw new ServiceError(`dori service needs launchd or systemd, not ${process.platform}`);
+  const home = homedir();
+  const { uid, username } = userInfo();
+  const units = join(process.env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "systemd", "user");
+  return {
+    target,
+    home,
+    dir: target === "launchd" ? join(home, "Library", "LaunchAgents") : units,
+    uid,
+    user: username,
+    run,
+    clock: realClock,
+  };
+};
+
+export const service: Command = async ({ key: action, opt, need }) => {
+  const print = (lines: readonly string[]): void => lines.forEach((line) => console.log(line));
+  try {
+    if (action === "render") {
+      const target = need("target");
+      if (target !== "launchd" && target !== "systemd") return die("--target must be launchd or systemd");
+      const files = render(readTable(), target, opt("home") ?? homedir());
+      writeFiles(need("out"), files);
+      print(Object.keys(files).sort());
+    } else if (action === "install") print(await install(readTable(), thisHost()));
+    else if (action === "uninstall") print(await uninstall(thisHost()));
+    else if (action === "status") {
+      const r = await status(readTable(), thisHost());
+      print(r.lines);
+      if (!r.ok) process.exitCode = 1;
+    } else
+      die("usage: dori service install | uninstall | status | render --target launchd|systemd --out DIR [--home DIR]");
+  } catch (e) {
+    if (e instanceof ServiceError) die(e.message);
+    throw e;
+  }
+};

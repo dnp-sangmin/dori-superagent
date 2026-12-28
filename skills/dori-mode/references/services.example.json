@@ -1,0 +1,28 @@
+[
+  {
+    "name": "dori.watch",
+    "run": ["~/.local/bin/dori", "watch"],
+    "when": "always",
+    "restartSec": 10,
+    "out": "~/.dori/state/watch.log",
+    "err": "~/.dori/state/watch.log"
+  },
+  {
+    "name": "dori.boot-check",
+    "run": ["~/.local/bin/dori", "boot"],
+    "when": "login"
+  },
+  {
+    "name": "dori.weekly",
+    "run": ["/bin/bash", "~/.dori/jobs/weekly.sh"],
+    "when": { "at": ["Mon 06:00"] },
+    "cwd": "~/.dori/jobs",
+    "env": { "TZ": "Asia/Seoul" },
+    "nice": 10
+  },
+  {
+    "name": "dori.queue",
+    "run": ["/bin/bash", "~/.dori/jobs/drain.sh"],
+    "when": { "queue": ["~/.dori/jobs/queue"] }
+  }
+]
