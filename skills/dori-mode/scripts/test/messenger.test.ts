@@ -8,6 +8,7 @@ import {
   MessengerError,
   timeoutOf,
   UnsafeMessageError,
+  withBackoff,
 } from "../src/messenger/http.ts";
 import { Slack } from "../src/messenger/slack.ts";
 import { htmlTable, startThinking, Telegram, THINKING } from "../src/messenger/telegram.ts";
@@ -200,10 +201,19 @@ test("GET and read-only RPCs carried by POST still back off and retry", async ()
   expect(waited).toEqual([1000, 1000, 1000]);
 });
 
-test("a call that gets no answer ends at its time limit", async () => {
-  using silent = Bun.serve({ port: 0, idleTimeout: 0, fetch: () => new Promise<Response>(() => {}) });
-  const url = silent.url.href;
-  await expect(fetchHttp({ method: "GET", url, timeoutMs: 50 })).rejects.toThrow(/timed out/);
+test("a post to a server that never answers, or stops halfway, ends as uncertain at its time limit", async () => {
+  using silent = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    fetch: (req) =>
+      req.url.endsWith("/half")
+        ? new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"ok":')) }))
+        : new Promise<Response>(() => {}),
+  });
+  for (const path of ["", "half"]) {
+    const post = { method: "POST", url: silent.url.href + path, body: "{}", timeoutMs: 50 } as const;
+    await expect(withBackoff(fetchHttp, sleeps().clock, post)).rejects.toThrow(/^no answer within .*uncertain/);
+  }
 });
 
 test("a post that gets no answer in time is uncertain and is not sent again; a read says what happened", async () => {
