@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { appendJsonl, isZeros } from "../../../../src/jsonl.ts";
+import { appendJsonl } from "../../../../src/jsonl.ts";
 import { renderUntilStable, renderWorklog, WORKLOG_MARKER } from "./worklog-render.ts";
 
 export type WorklogItem = {
@@ -62,8 +62,7 @@ const parseEvent = (value: unknown): Event => {
 // Every record is JSON.stringify of an event built op first, so it starts with this.
 const RECORD_START = '{"op":"';
 /** A line that does not parse but begins like a record is a write cut off halfway: harmless, and skipped quietly. */
-const isTorn = (line: string): boolean =>
-  line.startsWith(RECORD_START) || RECORD_START.startsWith(line) || isZeros(line);
+const isTorn = (line: string): boolean => line.startsWith(RECORD_START) || RECORD_START.startsWith(line);
 
 const ownedOrAbsent = (path: string): boolean =>
   !existsSync(path) || readFileSync(path, "utf8").split("\n", 1)[0] === WORKLOG_MARKER;

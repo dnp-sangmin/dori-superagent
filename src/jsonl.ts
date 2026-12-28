@@ -14,26 +14,26 @@ export function appendJsonl(path: string, record: unknown, opts: { mode: number;
     let bytes = Buffer.from(torn ? `\n${line}` : line);
     // A disk that fills up takes part of a write and reports success; only the next write says ENOSPC. The whole record
     // is written again on its own line, since another writer may have appended after the part.
-    while (writeSync(fd, bytes) < bytes.length) bytes = Buffer.from(`\n${line}`);
+    for (let wrote = writeSync(fd, bytes); wrote < bytes.length; wrote = writeSync(fd, bytes))
+      bytes = Buffer.from(wrote === bytes.length - 1 ? "\n" : `\n${line}`);
     if (opts.sync) fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
 }
 
-/** What a power cut can leave where a record was being written. */
-export const isZeros = (line: string): boolean => line.startsWith("\0");
-
 const noted = new Set<string>();
 
 /**
- * For a line that does not parse: true when it begins like a record, so it is a write cut off halfway (or the zeros a
- * power cut leaves), which its writer never saw succeed. It is named on stderr once. Anything else is damage to report.
+ * For a line that does not parse: true when it begins like a record and has no end, so it is a write cut off halfway, or
+ * when it is the zeros a power cut leaves. It is named on stderr once. Anything else is damage to report: a line that
+ * has its end was acknowledged.
  */
 export function skipTorn(path: string, index: number, line: string): boolean {
-  if (!line.startsWith('{"') && !isZeros(line) && line !== "{") return false;
-  const where = `${path}:${index + 1}`;
-  if (!noted.has(where)) console.error(`skipped a record cut off mid-write: ${where}`);
-  noted.add(where);
+  const cut = (line.startsWith('{"') || line === "{") && !line.endsWith("}");
+  if (!cut && !line.startsWith("\0")) return false;
+  const seen = `${path}\n${line}`;
+  if (!noted.has(seen)) console.error(`skipped a record cut off mid-write: ${path}:${index + 1}`);
+  noted.add(seen);
   return true;
 }

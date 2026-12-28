@@ -80,8 +80,7 @@ export class Checkpoints {
           steps.add(value.step);
           return [value];
         } catch (error) {
-          // A line with its end was acknowledged: skipping it could let a completed remote effect run again.
-          if (error instanceof SyntaxError && !line.endsWith("}") && skipTorn(path, index, line)) return [];
+          if (error instanceof SyntaxError && skipTorn(path, index, line)) return [];
           throw new CheckpointError(`${path}:${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
         }
       });
@@ -201,7 +200,7 @@ export class Checkpoints {
           throw new CheckpointError(`remote effect ${repeated} already recorded by step ${entry.step}`);
       }
       const checkpoint: Checkpoint = { key, at, ...JSON.parse(payload(input)) };
-      const created = !existsSync(path);
+      const created = recorded.length === 0;
       appendJsonl(path, checkpoint, { mode: 0o600, sync: true });
       // A new journal's directory entry must be durable too, or a crash could lose the first checkpoint after it was acknowledged.
       if (created) {
