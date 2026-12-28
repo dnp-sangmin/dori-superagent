@@ -103,6 +103,22 @@ export async function heldBy(
   return { held: { by: (await bareShell(d, ref, probe)) ? "shell" : "something" }, cwd };
 }
 
+/**
+ * The terminal in which herdr reopened this session. After a hard stop its panes come back as it last saved them, so that
+ * can be one the role has left since.
+ */
+export async function reopenedAt(
+  rt: SessionRuntime,
+  id: string,
+): Promise<{ ref: SessionRef; pid: number | undefined; idle: boolean } | undefined> {
+  if (rt.kind !== "herdr") return undefined;
+  for (const { ref } of await rt.list()) {
+    const found = reopened(await rt.probe(ref));
+    if (found?.session === id) return { ref, pid: found.pid, idle: found.idle };
+  }
+  return undefined;
+}
+
 /** Whether an agent holds this session anywhere on the machine: two of them would write one conversation. */
 export async function sessionRuns(d: Deps, id: string): Promise<boolean> {
   const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));

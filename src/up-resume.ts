@@ -16,7 +16,7 @@ import { refFromText, refText } from "./refs.ts";
 import { groupId } from "./runtime/group.ts";
 import { type CreateSpec, openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
-import { heldBy, leavesPrompt, sessionRuns, settle } from "./up-pane.ts";
+import { heldBy, leavesPrompt, reopenedAt, sessionRuns, settle } from "./up-pane.ts";
 
 const RUNTIME_WAIT_S = 60;
 const RESTARTED =
@@ -156,8 +156,12 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
         const at = (known === mine?.id ? mine?.cwd : paneCwd) ?? cwd;
         const session = isAgent ? { id: known ?? randomUUID(), cwd: at } : undefined;
-        if (session && !stray && (await sessionRuns(d, session.id)))
+        // Never a second agent on one conversation: the one herdr reopened, here or in another terminal, makes room first.
+        const busy = session !== undefined && !stray && (await sessionRuns(d, session.id));
+        const other = old && stray ? { ref: old, ...stray } : busy ? await reopenedAt(rt, session.id) : undefined;
+        if (busy && !other)
           throw new Error(`an agent runs its session ${session.id} in another terminal; close that one`);
+        if (other && !other.idle) return { role, ref: other.ref, did: "busy" };
         // Written before the agent opens under this id, so a run cut off here still knows it.
         if (session) record(role, session, [old]);
         const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
@@ -166,11 +170,11 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
           if (role === "lead" && did === "resumed")
             d.store.enqueue(to, { at: d.now(), from: "dori-up", text: RESTARTED });
         };
-        if (ref && held.by === "shell") {
+        if (ref && held.by === "shell" && !other) {
           tell(ref);
           await rt.start(ref, paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
         } else {
-          ref = old && stray ? await replace(rt, old, stray.pid, spec, command) : await openSession(rt, spec, command);
+          ref = other ? await replace(rt, other.ref, other.pid, spec, command) : await openSession(rt, spec, command);
           tell(ref);
           if (session) record(role, session, [old, ref]);
           await settleIn(role, session, old, ref);

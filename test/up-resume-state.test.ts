@@ -160,6 +160,13 @@ describe("dori up --resume: whose session, whose pane", () => {
     w.panes.delete("w1:p2");
     w.commands = `/x/omo --session /s/2026_${id}.jsonl\n`;
     expect((await resume())[0]).toBe("FAILED lead w1:p2:");
+    // herdr reopened it in a pane the role had left before: that agent makes room, and the role is back in its session.
+    const stale = w.addPane("w0:p9", "idle");
+    stale.foreground = [{ name: "omo", argv: ["omo", "--session", `/s/2026_${id}.jsonl`] }];
+    w.calls.length = 0;
+    expect((await resume())[0]).toMatch(/^RESUMED lead w/);
+    expect(w.calls.filter((c) => c.argv[1] === "close").map((c) => c.argv[2])).toEqual(["w0:p9"]);
+    w.panes.delete(d.store.roles().lead?.id ?? "");
     w.commands = "";
     expect((await resume())[0]).toMatch(/^RESUMED lead /);
   });
