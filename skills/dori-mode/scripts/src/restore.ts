@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { LockHeldError, underLock } from "./heavy-lock.ts";
-import { sessionOf, statusOf } from "./registry.ts";
-import { openLane } from "./restore-open.ts";
+import { sessionFields, sessionOf, statusOf } from "./registry.ts";
+import { openLane, openTwice, reasonOf } from "./restore-open.ts";
 import { type Found, planRestore, type RestoreOptions } from "./restore-plan.ts";
 import { runtimesOf } from "./run.ts";
 import { statusLookup } from "./sessions.ts";
@@ -19,14 +19,12 @@ const BATCH = 3;
 const POLL_MS = 2_000;
 const CALL_MS = 20_000;
 const RUNTIME_WAIT_MS = 60_000;
-const SETTLE_TRIES = 10;
+const SETTLE_MS = 20_000;
 /** An agent gets at least as long to show as `dori launch` gives it. */
 const FIRST_CHECK_SECONDS = 20;
 
 export type RestoreDeps = FlowDeps & { readonly launchEnv?: () => Record<string, string> };
 type Restored = { readonly exitCode: number; readonly lines: string[] };
-
-const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** One run at a time in a home: two would each open the lanes they both saw down. */
 export const restoreLanes = async (deps: RestoreDeps, options: RestoreOptions = {}): Promise<Restored> => {
@@ -62,7 +60,12 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
     }
   }
   let plan = await planRestore(deps, options);
-  for (let i = 0; !options.dryRun && plan.unsettled && i < SETTLE_TRIES; i++) {
+  const settled = clock.now() + SETTLE_MS;
+  for (
+    let waited = 0;
+    !options.dryRun && plan.unsettled && waited < SETTLE_MS && clock.now() < settled;
+    waited += POLL_MS
+  ) {
     await clock.sleep(POLL_MS);
     plan = await planRestore(deps, options);
   }
@@ -73,7 +76,7 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
     try {
       const runtime = rts.for(found.ref);
       const ref = await openLane(deps, runtime, found);
-      const problem = await notUp(deps, ref);
+      const problem = (await notUp(deps, ref)) ?? (await openTwice(deps, found, ref));
       // Closed while its agent was starting: a close that had read the old record never saw this terminal.
       const now = await deps.registry.read(key);
       if (now && statusOf(now) === "closed") {
@@ -81,6 +84,9 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
         lines.push(`LEFT ${key}: was closed meanwhile`);
       } else if (problem) lines.push(`LEFT ${key}: ${problem}`);
       else {
+        // A sweep that had read the old record can have written it back.
+        if (now?.sessionRef && formatRef(now.sessionRef) !== formatRef(ref))
+          await deps.registry.write({ ...now, ...sessionFields(ref), session: found.session });
         const paused = now && statusOf(now) === "paused";
         if (!paused) opened.push(key);
         lines.push(`OPENED ${key} ${formatRef(ref)}${paused ? ", still paused: dori resume ends that" : ""}`);

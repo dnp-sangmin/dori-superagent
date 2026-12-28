@@ -131,7 +131,7 @@ The record is `<stateDir>/worklog.jsonl`, one append per change, so the lead and
 
 ### `dori restore [--dry-run] [--paused]`
 For after a reboot, or after herdr itself went down: the terminals are gone while the registry still names the lanes in them. It waits up to a minute for the runtime to answer, looks at every open lane, and opens the ones that are down with `agentCommand` (without `{prompt}` and a `--` before it) plus `--session <id>`, three at a time. It sends no text to any session. One line for each lane:
-- `LIVE`: its agent runs in its terminal, with its flags. `blocked` or `error` follows when it waits at a prompt.
+- `LIVE`: its agent runs in its terminal, with its flags. `blocked` or `error` follows when it waits at a prompt. It is `LEFT` when another process holds its session too.
 - `OPENED <key> <session ref>`: opened again, and its agent showed.
 - `SKIPPED`: `done-claimed`, `verified-done`, paused, or an `omo-host` lane, whose host keeps its sessions. `--paused` opens the paused ones too.
 - `LEFT <key>: <why>`: left as it is, because something is in doubt or did not work. The command exits 1. Nothing is closed for a lane in doubt.

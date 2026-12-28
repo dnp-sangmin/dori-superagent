@@ -18,7 +18,7 @@ const SESSION_FILE = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z_([0-9a-f-]{
 const START_WINDOW_MS = 180_000;
 
 /** Every process, for what a closed pane leaves behind: that can run as another user. */
-export const ALL_PS_ARGV = ["ps", "-A", "-o", "pid=,ppid=,command="] as const;
+export const ALL_PS_ARGV = ["ps", "-A", "-ww", "-o", "pid=,ppid=,command="] as const;
 /** This user's processes, to find an agent in: another user's can carry the same lane key. `-ww`: whole command lines. */
 export const PS_ARGV = ["ps", "-U", String(process.getuid?.() ?? 0), "-ww", "-o", "pid=,ppid=,command="] as const;
 

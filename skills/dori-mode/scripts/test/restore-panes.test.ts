@@ -55,6 +55,13 @@ const ROWS: Readonly<Record<string, Row>> = {
     opened: false,
     says: `${LEFT}herdr:w1:p1: runs without its flags and is working`,
   },
+  "the bare omo of its session behind a shell someone works in": {
+    holds: { cmd: bare(1), stopped: true },
+    also: "1601 1001 make watch",
+    closed: false,
+    opened: false,
+    says: `${LEFT}herdr:w1:p1: runs without its flags and is behind a shell`,
+  },
   "the bare omo of its session, which runs elsewhere too": {
     holds: { cmd: bare(1) },
     also: `77 1 omo --session ${sid(1)}`,
@@ -75,6 +82,13 @@ const ROWS: Readonly<Record<string, Row>> = {
     closed: false,
     opened: false,
     says: `${LEFT}herdr:w1:p1: an agent that is not this lane's runs there`,
+  },
+  "the lane's own agent, whose session runs elsewhere too": {
+    holds: { cmd: flagged },
+    also: `77 1 ${bare(1)}`,
+    closed: false,
+    opened: false,
+    says: `${LEFT}its session is open as pid 77 too, not only in herdr:w1:p1`,
   },
   "the lane's own agent": {
     holds: { cmd: flagged },
