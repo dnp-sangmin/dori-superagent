@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AnswerRight } from "./answer-right.ts";
 import { type Cli, type Command, die } from "./cli-context.ts";
 import { configPath, type DoriConfig, loadConfig } from "./config.ts";
-import { readHandover } from "./handover.ts";
+import { handoverText, readHandover } from "./handover.ts";
 import { machineId, machineName } from "./machine-name.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
 
@@ -80,7 +80,7 @@ export const right: Command = async (cli) => {
     if (!(wait >= 0 && Number.isFinite(wait))) die("--wait must be a number of seconds");
     const handover = await held.give(to, settled, wait * 1000);
     const file = handoverFile(config, to);
-    writeFileSync(file, JSON.stringify(handover), { mode: 0o600 });
+    writeFileSync(file, handoverText(handover), { mode: 0o600 });
     console.log(`GIVEN epoch=${handover.epoch} ${file}\nNobody answers until ${to} runs: dori right take <that file>`);
   } else if (verb === "take" && values["alone"]) {
     if (target) die("take either the hand-over file or --alone: with --alone the file would not be read");

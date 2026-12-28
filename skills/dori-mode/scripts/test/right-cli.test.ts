@@ -135,8 +135,10 @@ test("a file that is not a whole hand-over is refused in one line, and nothing c
   for (const text of [
     '{"to":"',
     "null",
-    '{"to":"x","epoch":1,"threads":{}}',
-    '{"to":"x","epoch":1,"threads":[{"channel":"C1"}]}',
+    '{"format":2,"to":"x","epoch":1}',
+    '{"format":2,"to":"x","epoch":1,"read":{"threads":{},"shown":[]}}',
+    '{"format":2,"to":"x","epoch":1,"read":{"threads":[{"channel":"C1"}],"shown":[]}}',
+    '{"format":2,"to":"x","epoch":1,"read":{"threads":[]}}',
   ]) {
     writeFileSync(file, text);
     const { code, said } = await next("right", "take", file);
@@ -145,6 +147,31 @@ test("a file that is not a whole hand-over is refused in one line, and nothing c
   }
   expect((await next("right", "take", file, "--alone")).said).toContain("either the hand-over file or --alone");
   expect(existsSync(join(state.dir, "next", "slack-threads.json"))).toBe(false);
+});
+
+test("a hand-over from another version of Dori is refused, and nothing changes", async () => {
+  const [old, next] = [machine("old"), machine("next")];
+  await old("right", "take", "--alone");
+  const name = /machine=(\S+)/.exec((await next("right")).said)?.[1] ?? "";
+  await old("right", "give", name, "--lead-idle");
+  const given = await old("right", "give", name, "--lead-idle");
+  const file = /(\S+\.json)/.exec(given.said)?.[1] ?? "";
+  const whole = JSON.parse(readFileSync(file, "utf8"));
+  const before = (await next("right")).said;
+  const other = join(state.dir, "other.json");
+  for (const change of [
+    { format: 3 },
+    { format: undefined, read: undefined, threads: whole.read?.threads ?? [] },
+    { later: 1 },
+    { read: { ...whole.read, later: 1 } },
+  ]) {
+    writeFileSync(other, JSON.stringify({ ...whole, ...change }));
+    const { code, said } = await next("right", "take", other);
+    expect([code, said.split("\n").length]).toEqual([1, 1]);
+    expect(said).toContain("the same version on both machines");
+    expect((await next("right")).said).toBe(before);
+  }
+  expect((await next("right", "take", file)).said).toContain("TAKEN");
 });
 
 test("presence on a machine without the right opens nothing and says so", async () => {

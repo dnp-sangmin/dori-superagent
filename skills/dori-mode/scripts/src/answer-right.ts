@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { replaceDurably } from "./durable-file.ts";
 import { defaultFlock, type Flock } from "./heavy-lock.ts";
-import { type Handover, threadPlaces } from "./handover.ts";
+import { type Handover, readTo, takeOver, threadPlaces } from "./handover.ts";
 import { AnswerRightError } from "./messenger/http.ts";
 import type { Clock } from "./run.ts";
 
@@ -161,6 +161,7 @@ export class AnswerRight {
       to,
       epoch: this.state().epoch,
       threads: threadPlaces(this.stateDir),
+      ...readTo(this.stateDir),
     }));
   }
 
@@ -209,7 +210,8 @@ export class AnswerRight {
   }
 
   /** Takes a right that was given to this machine, and reads on from where the other one stopped. */
-  async take({ to, epoch, threads }: Handover): Promise<void> {
+  async take(handover: Handover): Promise<void> {
+    const { to, epoch } = handover;
     if (to !== this.machine)
       throw new AnswerRightError(`this hand-over is for ${to}, not for this machine (${this.machine})`);
     await this.update((mine) => {
@@ -219,8 +221,8 @@ export class AnswerRight {
       const copied = mine.holder === null && mine.to === this.machine && mine.epoch === epoch;
       if (mine.epoch >= epoch && !copied)
         throw new AnswerRightError("this hand-over is an old one: the right has moved since");
-      // The threads first: a machine that may answer but reads from an old place would answer twice.
-      replaceDurably(join(this.stateDir, "slack-threads.json"), threads);
+      // What was read first: a machine that may answer but reads from an old place would answer twice.
+      takeOver(this.stateDir, handover);
       return { holder: this.machine, epoch };
     });
   }
