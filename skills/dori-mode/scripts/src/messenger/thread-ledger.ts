@@ -95,8 +95,8 @@ export class ThreadLedger {
       const k = this.key(channel, rootTs);
       const kept = this.threads.get(k);
       if (kept && !kept.unread) return;
-      const seenTs = kept && tsAfter(kept.seenTs, ts) ? kept.seenTs : ts;
-      this.threads.set(k, { channel, rootTs, seenTs, ...(kept ? {} : { viewed: true }) });
+      // Only up to what was shown, also when our post is later: a reply may have come between the view and the post.
+      this.threads.set(k, { channel, rootTs, seenTs: ts, ...(kept ? {} : { viewed: true }) });
       await this.save();
     });
   }

@@ -9,19 +9,33 @@ import { readHandover } from "./handover.ts";
 import { machineId, machineName } from "./machine-name.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
 
+let ownName: string | undefined;
+
 /** The right this machine must hold before it writes; undefined when the config does not ask for one. */
-export const answerRight = (config: DoriConfig, clock: Clock = realClock): AnswerRight | undefined =>
-  config.answerRight === "required" ? new AnswerRight(config.stateDir, machineName(machineId()), clock) : undefined;
+export const answerRight = (config: DoriConfig, clock: Clock = realClock): AnswerRight | undefined => {
+  if (config.answerRight !== "required") return undefined;
+  ownName ??= machineName(machineId());
+  return new AnswerRight(config.stateDir, ownName, clock);
+};
 
 /**
  * For a command that keeps running: the setting may come after it started, and a watch that did not notice would go on
- * reading through a hand-over.
+ * reading through a hand-over. A config that cannot be read stops only a watch that needs the right: the others go on
+ * as they did before there was one.
  */
-export const watchedRight = () => {
-  const now = async () => answerRight(await loadConfig());
+export const watchedRight = (config: DoriConfig) => {
+  let right = answerRight(config);
+  const now = async () => {
+    try {
+      right = answerRight(await loadConfig());
+    } catch (e) {
+      if (right) throw e;
+    }
+    return right;
+  };
   const write = async <T>(send: () => Promise<T>): Promise<T> => {
-    const right = await now();
-    return right ? right.write(send) : send();
+    const held = await now();
+    return held ? held.write(send) : send();
   };
   return { now, write };
 };

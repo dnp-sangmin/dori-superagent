@@ -71,9 +71,9 @@ const send: Command = async (cli) => {
   } else die(`unknown platform ${platform}`);
 };
 
-const presence: Command = async ({ key }) => {
+const presence: Command = async ({ key, config }) => {
   if (key === "slack") {
-    const watched = watchedRight();
+    const watched = watchedRight(config);
     const auth = {
       token: envSlackToken() ?? die(NO_SLACK_TOKEN),
       cookie:
@@ -157,7 +157,7 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
   if (key !== "slack") die("inbound supports slack or telegram");
   const auth = slackAuth(envSlackToken() ?? die(NO_SLACK_TOKEN));
   const ledger = new ThreadLedger(`${config.stateDir}/slack-threads.json`);
-  const watched = watchedRight();
+  const watched = watchedRight(config);
   const slack = new Slack(fetchHttp, realClock, auth, undefined, ledger, watched);
   const told = new Set<string>();
   const warn = (message: string) => {

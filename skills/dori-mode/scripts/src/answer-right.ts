@@ -2,7 +2,7 @@ import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { replaceDurably } from "./durable-file.ts";
-import { type Flock, loadFlock } from "./heavy-lock.ts";
+import { defaultFlock, type Flock } from "./heavy-lock.ts";
 import { type Handover, threadPlaces } from "./handover.ts";
 import { AnswerRightError } from "./messenger/http.ts";
 import type { Clock } from "./run.ts";
@@ -14,7 +14,7 @@ type State = {
   readonly to?: string;
   /** Reading has stopped for a hand-over until this time; after it, reading goes on by itself. */
   readonly closingUntil?: number;
-  /** The last poll before that stop is over too, so nothing new reaches the lead. */
+  /** A person was told to look at the lead: the last poll before that stop is over, so nothing new reaches it. */
   readonly quiet?: true;
 };
 
@@ -39,7 +39,7 @@ export class AnswerRight {
     private readonly stateDir: string,
     readonly machine: string,
     private readonly clock: Clock,
-    private readonly flock: Flock = loadFlock(),
+    private readonly flock: Flock = defaultFlock(),
   ) {}
 
   /** An unreadable file refuses the write that asked. */
@@ -180,7 +180,7 @@ export class AnswerRight {
     // Asked only now that the new pause is written: no poll can have started in between.
     const wasQuiet = from.quiet === true && this.clock.now() < (from.closingUntil ?? 0);
     await this.locked("read", LOCK_EX, () => {}); // the poll that was running has printed what it read
-    await pause({ quiet: true }); // that may have taken minutes, and the lead gets its whole time
+    await pause(settled === "a person looks" ? { quiet: true } : {}); // that may have taken minutes, and the lead gets its whole time
     if (settled === "a person looks" && !wasQuiet)
       throw new AnswerRightError(
         `NOT_YET reading has stopped for ${Math.round(waitMs / 1000) + 60} seconds: look at the lead, and run the same command again once it has answered everything it read`,

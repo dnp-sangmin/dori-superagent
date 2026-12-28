@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { AnswerRight } from "../src/answer-right.ts";
 import { settledBy } from "../src/cli-right.ts";
-import { machineName } from "../src/machine-name.ts";
+import { machineId, machineName } from "../src/machine-name.ts";
 import type { Http } from "../src/messenger/http.ts";
 import { Slack } from "../src/messenger/slack.ts";
 import type { Clock } from "../src/run.ts";
@@ -222,4 +222,23 @@ test("places that cannot be read stop the hand-over while this machine still ans
   writeFileSync(join(root, "old", "slack-threads.json"), "[{");
   await expect(old.give("next", settled, 0)).rejects.toThrow("cannot read");
   expect([old.holds(), await old.read(async () => {})]).toEqual([true, "read"]);
+});
+
+test("a hand-over that looked by itself is no word of a person", async () => {
+  const busy = Promise.withResolvers<boolean>();
+  const looking = Promise.withResolvers<void>();
+  // Cut off while the lead is busy: the pause stays, and nobody was told to look.
+  const look = () => {
+    looking.resolve();
+    return busy.promise;
+  };
+  void old.give("next", look, 60_000);
+  await looking.promise;
+  const after = new AnswerRight(join(root, "old"), "old", clock, () => 0); // the lock of the killed command is free
+  await expect(after.give("next", "a person looks", 0)).rejects.toThrow("NOT_YET");
+  expect(old.holds()).toBe(true);
+});
+
+test.skipIf(process.platform !== "darwin")("a Mac has a name of its own", () => {
+  expect(machineName(machineId())).toMatch(/^[0-9a-f]{12}$/);
 });

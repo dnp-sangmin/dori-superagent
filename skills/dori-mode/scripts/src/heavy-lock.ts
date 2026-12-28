@@ -29,7 +29,7 @@ export const loadFlock = (platform: string = process.platform, path = LIBC[platf
 };
 
 let systemFlock: Flock | undefined;
-const defaultFlock = (): Flock => (systemFlock ??= loadFlock());
+export const defaultFlock = (): Flock => (systemFlock ??= loadFlock());
 
 // Sampling the host, counting, deciding and claiming (a takeover included) run under one flock(2) on <dir>/.lock, so
 // no two waiters decide on the same count, take the same orphaned slot, or decide on memory sampled before a long wait

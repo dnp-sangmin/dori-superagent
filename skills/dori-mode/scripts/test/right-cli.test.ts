@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { leadIdle, settledBy } from "../src/cli-right.ts";
+import { leadIdle, settledBy, watchedRight } from "../src/cli-right.ts";
+import { loadConfig } from "../src/config.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -159,4 +160,24 @@ test("the hand-over waits for the lead's own pane", async () => {
   expect(await settled()).toBe(false);
   for (const pane of world.panes) pane.agent_status = "idle";
   expect(await settled()).toBe(true);
+});
+
+test("a config that breaks stops only a watch that needs the right", async () => {
+  const file = join(state.dir, "config.json");
+  const { DORI_CONFIG, DORI_MACHINE_ID } = process.env;
+  Object.assign(process.env, { DORI_CONFIG: file, DORI_MACHINE_ID: "a".repeat(32) });
+  try {
+    writeFileSync(file, "{}");
+    const watched = watchedRight(await loadConfig());
+    writeFileSync(file, "{");
+    expect(await watched.now()).toBeUndefined();
+    writeFileSync(file, JSON.stringify({ answerRight: "required", stateDir: state.dir }));
+    expect((await watched.now())?.holds()).toBe(false);
+    writeFileSync(file, "{");
+    await expect(watched.now()).rejects.toThrow();
+  } finally {
+    for (const [name, was] of Object.entries({ DORI_CONFIG, DORI_MACHINE_ID }))
+      if (was === undefined) delete process.env[name];
+      else process.env[name] = was;
+  }
 });

@@ -20,6 +20,7 @@ const THREADS = {
   "theirs, only seen": { root: "U_OWNER", steps: ["X", "poll"] },
   "theirs, first answered after it was seen": { root: "U_OWNER", steps: ["X", "poll", "post"] },
   "theirs, X came just before our first post": { root: "U_OWNER", steps: ["X", "post", "poll"] },
+  "theirs, W and our first post came during a poll": { root: "U_OWNER", steps: ["X", "poll with W and post"] },
 } as const;
 /** The threads view: a bot token has none; Slack may list a reply until it is read there, or for much longer. */
 const VIEWS = ["none", "until printed", "for ever"] as const;
@@ -37,6 +38,7 @@ test.each(cases)("%s; view lists replies: %s; setting: %s", async (thread, view,
   let clock = 10;
   const rootTs = `${clock}.1`;
   const say = (user: string, text: string) => said.push({ ts: `${++clock}.1`, thread_ts: rootTs, user, text });
+  const during: string[] = [];
   const http: Http = async ({ url, body }) => {
     const method = url.split("/").at(-1);
     const json = (b: object) => ({ status: 200, headers: {}, body: JSON.stringify({ ok: true, ...b }) });
@@ -45,9 +47,15 @@ test.each(cases)("%s; view lists replies: %s; setting: %s", async (thread, view,
       return json({ messages: said.filter((m) => Number(m.ts) > oldest) });
     }
     if (method !== "subscriptions.thread.getView") return json({});
-    if (view === "none") return { status: 200, headers: {}, body: '{"ok":false,"error":"not_allowed_token_type"}' };
-    const unread = said.filter((m) => m.user !== "U_DORI" && !(view === "until printed" && listed.has(m.ts)));
-    return json({ threads: [{ root_msg: { channel: "C1", ts: rootTs }, unread_replies: unread }] });
+    const answer = threadsView(said);
+    for (const step of during.splice(0)) await run(step);
+    return answer;
+  };
+  const threadsView = (replies: readonly Msg[]) => {
+    const json = (b: object) => ({ status: 200, headers: {}, body: JSON.stringify(b) });
+    if (view === "none") return json({ ok: false, error: "not_allowed_token_type" });
+    const unread = replies.filter((m) => m.user !== "U_DORI" && !(view === "until printed" && listed.has(m.ts)));
+    return json({ ok: true, threads: [{ root_msg: { channel: "C1", ts: rootTs }, unread_replies: unread }] });
   };
   const slack = new Slack(http, fakeClock(0), { token: "t" }, "https://slack.test/api");
   const file = join(state.dir, `${[thread, view, setting].join("-").replaceAll(/\W/g, "_")}.json`);
@@ -60,7 +68,10 @@ test.each(cases)("%s; view lists replies: %s; setting: %s", async (thread, view,
     return got.map((m) => m.text);
   };
   const run = async (step: string): Promise<(string | undefined)[]> => {
-    if (step === "poll") return poll();
+    if (step.startsWith("poll")) {
+      during.push(...(step.match(/W|post/g) ?? []));
+      return poll();
+    }
     say(step === "post" ? "U_DORI" : "U_OWNER", step);
     if (step === "post") await ledger.record("C1", rootTs, said.at(-1)?.ts ?? "");
     return [];
@@ -75,8 +86,9 @@ test.each(cases)("%s; view lists replies: %s; setting: %s", async (thread, view,
 
   // A bot token cannot see what came before its own first post, nor a thread that it only could have viewed.
   const blind = view === "none" && root === "U_OWNER";
-  const wrote = steps.includes("post" as never);
-  const expected = blind ? (wrote ? ["Y"] : []) : ["X", "Y"];
+  const all = steps.join(" ");
+  const wrote = all.includes("post");
+  const expected = blind ? (wrote ? ["Y"] : []) : [...(all.includes("W") ? ["W"] : []), "X", "Y"];
   expect([...new Set(printed)].toSorted()).toEqual(expected);
   if (setting === "before") expect(printed.toSorted()).toEqual(expected);
 

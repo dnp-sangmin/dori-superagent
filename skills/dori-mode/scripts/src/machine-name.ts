@@ -18,6 +18,6 @@ export const machineId = (): string => {
   if (given) return given;
   const file = "/etc/machine-id"; // a container often has none
   if (process.platform === "linux") return existsSync(file) ? readFileSync(file, "utf8") : "";
-  const out = Bun.spawnSync(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]).stdout.toString();
+  const out = Bun.spawnSync(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]).stdout.toString();
   return /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1] ?? "";
 };
