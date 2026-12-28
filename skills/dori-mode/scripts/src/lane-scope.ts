@@ -6,6 +6,7 @@ import type { Lane } from "./registry.ts";
 import type { Runner } from "./run.ts";
 
 type Slice = NonNullable<Lane["slice"]>;
+export type LaneScope = { readonly slice: Slice; readonly prefix: readonly string[] };
 const parent = "dori-lanes";
 
 /** Ends every process of the lane, whatever its parent or session. The answer goes into the close receipt. */
@@ -14,14 +15,19 @@ export const stopSlice = async (run: Runner, unit: string): Promise<string> => {
   return r.code === 0 ? `${unit} stopped` : `${unit} not stopped: ${r.err.slice(0, 160)}`;
 };
 
-export const startSlice = async (deps: FlowDeps, key: string, warnings: string[]): Promise<Slice | undefined> => {
+export const startSlice = async (deps: FlowDeps, key: string, warnings: string[]): Promise<LaneScope | undefined> => {
   const limits = deps.config.laneScope;
   if (!limits) return;
   if (process.platform !== "linux" || deps.config.laneRuntime === "omo-host") {
     warnings.push("LANE_SCOPE_WARNING laneScope needs a Linux terminal lane; launching without limits");
     return;
   }
-  const probe = await deps.run(["systemd-run", "--user", "--scope", "true"], { timeoutMs: 5000 });
+  const probe = await deps.run(
+    ["systemd-run", "--user", "--scope", "--quiet", "sh", "-c", "command -v choom || true"],
+    {
+      timeoutMs: 5000,
+    },
+  );
   if (probe.code !== 0) {
     warnings.push("LANE_SCOPE_WARNING systemd user scopes unavailable; launching without limits");
     return;
@@ -35,8 +41,8 @@ export const startSlice = async (deps: FlowDeps, key: string, warnings: string[]
     return r.out;
   };
   // Keep the slice alive after its last scope exits so watch can still read memory.events.
-  await ctl("start", unit);
   try {
+    await ctl("start", unit);
     await ctl("set-property", "--runtime", `${parent}.slice`, "MemoryMax=85%");
     await ctl(
       "set-property",
@@ -48,38 +54,38 @@ export const startSlice = async (deps: FlowDeps, key: string, warnings: string[]
     );
     const group = await ctl("show", "--property=ControlGroup", "--value", unit);
     if (!group.endsWith(`/${parent}.slice/${unit}`)) throw new Error(`missing control group for ${unit}`);
-    const events = join("/sys/fs/cgroup", group, "memory.events");
+    const events = join(deps.cgroupRoot ?? "/sys/fs/cgroup", group, "memory.events");
     readFileSync(events, "utf8");
-    return { unit, events };
+    return { slice: { unit, events }, prefix: scopePrefix(unit, !!probe.out) };
   } catch (error) {
-    warnings.push(await stopSlice(deps.run, unit));
-    throw error;
+    throw new Error(`${String(error)}; ${await stopSlice(deps.run, unit)}`, { cause: error });
   }
 };
 
-export const scopePrefix = (slice: Slice | undefined): string[] =>
-  slice
-    ? [
-        "systemd-run",
-        "--user",
-        "--scope",
-        "--quiet",
-        "--collect",
-        `--slice=${slice.unit}`,
-        "-p",
-        "OOMPolicy=continue",
-        "--",
-      ]
-    : [];
+const scopePrefix = (unit: string, choom: boolean): string[] => [
+  "systemd-run",
+  "--user",
+  "--scope",
+  "--quiet",
+  "--collect",
+  `--slice=${unit}`,
+  "-p",
+  "OOMPolicy=continue",
+  "--",
+  // Prefer lane processes over the terminal server under shared pressure.
+  ...(choom ? ["choom", "-n", "500", "--"] : []),
+];
 
-/** The kernel ended a process of the lane at its limit. The rest of the lane, usually the agent too, lives on. */
-export const memoryKill = (lane: Lane): boolean => {
-  if (process.platform !== "linux" || !lane.slice || lane.reason) return false;
+/** oom_kill counts victims even when the kernel ran out of memory outside the lane. */
+export const memoryKill = (lane: Lane): Lane["reason"] => {
+  if (process.platform !== "linux" || !lane.slice || lane.reason) return;
   try {
-    return /^oom_kill [1-9]\d*$/m.test(readFileSync(lane.slice.events, "utf8"));
+    const events = readFileSync(lane.slice.events, "utf8");
+    if (!/^oom_kill [1-9]\d*$/m.test(events)) return;
+    return /^oom [1-9]\d*$/m.test(events) ? "memory limit" : "shared memory limit";
   } catch (error) {
     // A concurrent close or a reboot removes the cgroup.
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENODEV")) return;
     throw error;
   }
 };

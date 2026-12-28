@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { loadConfig } from "../src/config.ts";
-import { closeLane, watchTick } from "../src/done-flow.ts";
+import { claimDone, closeLane, watchTick } from "../src/done-flow.ts";
 import { launchLane } from "../src/launch.ts";
 import type { Runner } from "../src/run.ts";
 import { depsFor, fakeClock, hcSent, newWorld, withState } from "./fakes.ts";
@@ -69,12 +69,26 @@ test.if(process.platform === "linux")("watch records a kill once, not pressure, 
   expect(await watchTick(deps)).toEqual([]);
 });
 
-test.if(process.platform === "linux")("close stops the recorded slice after the terminal without ps", async () => {
+test.if(process.platform === "linux")("close stops both a restarted worker and the recorded slice", async () => {
   const { base, world, input } = await setup();
   const { lane } = await launchLane(base, input);
   const slice = { unit: "dori-lanes-abc.slice", events: join(state.dir, "memory.events") };
   let stopped = "";
+  const signals: string[][] = [];
   const run: Runner = async (argv) => {
+    if (argv[0] === "ps") {
+      const out =
+        argv[1] === "eww"
+          ? "bash HC_TERMINAL_ID=t1"
+          : world.terminals["t1"]
+            ? "900 1 bash\n901 900 agent\n902 901 worker"
+            : "902 1 worker";
+      return { code: 0, out, err: "" };
+    }
+    if (argv[0] === "kill") {
+      signals.push([...argv]);
+      return { code: 0, out: "", err: "" };
+    }
     if (argv[0] === "systemctl" && argv.includes("stop") && !world.terminals["t1"]) {
       stopped = argv.at(-1) ?? "";
       return { code: 0, out: "", err: "" };
@@ -83,8 +97,111 @@ test.if(process.platform === "linux")("close stops the recorded slice after the 
   };
   await closeLane({ ...base, run }, { ...lane, slice }, "done");
   expect(stopped).toBe(slice.unit);
-  expect(world.calls.some(([cmd]) => cmd === "ps")).toBe(false);
+  expect(signals).toEqual([["kill", "-TERM", "902"]]);
 });
+
+test.if(process.platform === "linux")("watch keeps a claim made while an earlier lane settles", async () => {
+  const { base, input } = await setup();
+  const record = { ...input, openedAt: new Date(0).toISOString(), thread: "none" };
+  await base.registry.write(record);
+  await base.registry.write({ ...record, key: "another" });
+  // Use the registry's own order, not a filesystem ordering assumption.
+  const [first, second] = await base.registry.open();
+  if (!first || !second) throw new Error("missing fixture lanes");
+  const events = join(state.dir, "memory.events");
+  await Bun.write(events, "oom 1\noom_kill 1\n");
+  const next = { ...second, slice: { unit: "dori-lanes-abc.slice", events } };
+  await base.registry.write(next);
+  await claimDone(base, first, "first");
+  const clock = fakeClock(360_000);
+  let claimed = false;
+  const run: Runner = async (argv) => {
+    if (!claimed && argv[0] === "git") {
+      claimed = true;
+      await claimDone({ ...base, clock }, next, "new claim");
+    }
+    return base.run(argv);
+  };
+  const lines = await watchTick({ ...base, clock, run });
+  expect(lines).toContain(`LANE_DONE_CLAIMED ${next.key} - new claim`);
+  expect(await base.registry.read(next.key)).toMatchObject({
+    status: "done-claimed",
+    reason: "memory limit",
+    claim: { evidence: "new claim", emitted: true },
+  });
+});
+
+test.if(process.platform === "linux")("a kill without local OOM reports shared pressure", async () => {
+  const { base, input } = await setup();
+  const events = join(state.dir, "memory.events");
+  await Bun.write(events, "oom 0\noom_kill 1\n");
+  const slice = { unit: "dori-lanes-abc.slice", events };
+  await base.registry.write({ ...input, openedAt: new Date(0).toISOString(), thread: "none", slice });
+  expect(await watchTick(base)).toEqual(["LANE_OOM one-two the kernel ended a process at a shared memory limit"]);
+  expect((await base.registry.read(input.key))?.reason).toBe("shared memory limit");
+});
+
+const scoped = async (choom: boolean, failure = "") => {
+  const { base, input, world } = await setup();
+  const properties: string[][] = [];
+  const run: Runner = async (argv) => {
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (argv[0] === "systemd-run") return ok(choom ? "/usr/bin/choom" : "");
+    if (argv[0] === "systemctl") {
+      if (argv.includes("stop")) return { code: 1, out: "", err: "rollback failed" };
+      if (failure === "start" && argv.includes("start")) return { code: 124, out: "", err: "timeout" };
+      if (argv.includes("set-property")) properties.push([...argv]);
+      if (argv.includes("show")) {
+        const group = `/dori.slice/dori-lanes.slice/${argv.at(-1)}`;
+        await Bun.write(join(state.dir, group, "memory.events"), "oom 0\noom_kill 0\n");
+        return ok(group);
+      }
+      return ok();
+    }
+    if (failure === "create" && argv[0] === "hc" && argv.includes("run"))
+      return { code: 1, out: "", err: "terminal unavailable" };
+    return base.run(argv);
+  };
+  const deps = { ...base, run, cgroupRoot: state.dir };
+  await launchLane(deps, input);
+  return { world, properties, lane: await base.registry.read(input.key) };
+};
+
+for (const choom of [true, false]) {
+  test.if(process.platform === "linux")(`launch limits the saved slice with choom available: ${choom}`, async () => {
+    const { world, properties, lane } = await scoped(choom);
+    const unit = lane?.slice?.unit;
+    if (!unit) throw new Error("no slice saved");
+    expect(unit).toMatch(/^dori-lanes-[a-f0-9]+\.slice$/);
+    expect(lane?.slice).toEqual({
+      unit,
+      events: join(state.dir, "dori.slice", "dori-lanes.slice", unit, "memory.events"),
+    });
+    expect(properties).toEqual([
+      ["systemctl", "--user", "set-property", "--runtime", "dori-lanes.slice", "MemoryMax=85%"],
+      [
+        "systemctl",
+        "--user",
+        "set-property",
+        "--runtime",
+        unit,
+        "MemoryMax=268435456",
+        "MemorySwapMax=0",
+        "CPUWeight=80",
+      ],
+    ]);
+    const agent = choom ? "choom -n 500 -- agent" : "agent";
+    expect(hcSent(world)).toEqual([
+      `systemd-run --user --scope --quiet --collect --slice=${unit} -p OOMPolicy=continue -- ${agent} 'two words'`,
+    ]);
+  });
+}
+
+for (const failure of ["start", "create"]) {
+  test.if(process.platform === "linux")(`launch reports cleanup when ${failure} fails`, async () => {
+    await expect(scoped(false, failure)).rejects.toThrow(/(timeout|terminal unavailable).*rollback failed/);
+  });
+}
 
 test.if(process.platform === "linux")("a lane closes when its terminal and its slice are already gone", async () => {
   const { base, world, input } = await setup();

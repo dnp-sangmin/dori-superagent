@@ -45,9 +45,9 @@ Work no script can check (a design review, a judgement call) stays in the lane's
 
 Add `"laneScope": { "memoryMaxGb": 8, "cpuWeight": 100 }` to the config to limit each new terminal lane to 8 GiB with no swap. Fractional GiB work. CPU weight is relative, from 1 to 10000. All lanes together get at most 85% of host memory.
 
-Each agent runs in a scope inside its own slice. Closing the terminal stops the slice, including other scopes in it. Keep shared services outside it. Workers that move to another slice are outside both the limit and cleanup.
+Each agent runs in a scope inside its own slice. When available, `choom` sets the agent's OOM score adjustment to 500 so the kernel prefers it over the terminal server. Keep shared services outside the slice. Close stops the slice and checks the terminal's process tree for surviving workers. Workers that leave both can escape cleanup.
 
-When the kernel ends a process at the limit, the rest of the lane lives on, usually the agent too. `dori watch` prints `LANE_OOM` and records `reason: "memory limit"` once. It does not stop or restart the lane.
+When the kernel kills a process, the agent may survive. `dori watch` prints `LANE_OOM` and records the reason once. It does not stop or restart the lane.
 
 Without this setting nothing changes. On macOS, with a shared `omo-host`, or without systemd user scopes, launch warns and uses the original command. If systemd accepts scopes but rejects the limits, launch fails.
 
@@ -62,6 +62,8 @@ One JSON file per lane under `<stateDir>/lanes/`, written atomically (temp file 
 | `session` | the agent's own session id, so a closed job can be reopened later |
 | `status` | `working`, `done-claimed`, `verified-done`, `not-done`, `closed` |
 | `claim`, `objection`, `history` | what was claimed, what was objected, every status change |
+| `slice` | Linux lane slice: `unit` is the systemd name and `events` is its `memory.events` path |
+| `reason` | `memory limit` when both `oom` and `oom_kill` are positive, `shared memory limit` when only `oom_kill` is positive |
 
 `dori sync` compares the registry with live panes and prints drift (a pane that is gone, a session id that changed, an empty `Done =` line). It never deletes anything. With `--write` it stores the session ids it found.
 
@@ -91,3 +93,6 @@ Exit code 0 and echoed input are not proof the agent got the message. A reply fr
 - Sessions that turn blocked or ask a question: answer them or bring them to the owner.
 - Sessions that report a bug: reproduce it before it counts, then give it its own thread.
 - `dori dead-panes` reports agent panes that stopped; restart the session in place (`<agent> --session <id>`) unless its work is finished.
+  For a scoped lane, use `slice.unit` from the registry in place of `<unit>` to keep the limit:
+  `systemd-run --user --scope --quiet --collect --slice=<unit> -p OOMPolicy=continue -- choom -n 500 -- <agent> --session <id>`.
+  Omit `choom -n 500 --` if unavailable.

@@ -17,6 +17,7 @@ export type FlowDeps = {
   readonly registry: Registry;
   readonly config: DoriConfig;
   readonly exists?: (path: string) => boolean;
+  readonly cgroupRoot?: string;
   readonly signalIo?: SignalIo;
   /** The session runtimes; built from `run`, `clock` and `config.runtime` when absent. */
   readonly rts?: ChosenRuntimes;
@@ -141,17 +142,14 @@ export const closeLane = async (
   }
   const ref = sessionOf(lane);
   const slice = process.platform === "linux" ? lane.slice : undefined;
-  let reason = lane.reason;
   if (ref) {
-    const procs = slice ? undefined : await laneProcesses(runtimesOf(deps), deps.run, ref);
+    const procs = await laneProcesses(runtimesOf(deps), deps.run, ref);
     const closed = await closeSession(deps, ref);
     cleanup.push(closed);
-    if (procs !== undefined && !closed.endsWith("not closed")) cleanup.push(await stopLeftovers(deps.run, procs));
+    if (!closed.endsWith("not closed")) cleanup.push(await stopLeftovers(deps.run, procs));
   }
-  if (slice) {
-    if (memoryKill(lane)) reason = "memory limit";
-    cleanup.push(await stopSlice(deps.run, slice.unit));
-  }
+  const reason = memoryKill(lane);
+  if (slice) cleanup.push(await stopSlice(deps.run, slice.unit));
   const root = lane.cwd ?? deps.config.defaultCwd;
   for (const wt of (await discoverWorktrees(lane, deps.run, [deps.config.defaultCwd])).filter(exists)) {
     const r = await deps.run(["git", "-C", root, "worktree", "remove", wt]);
@@ -210,11 +208,15 @@ const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<str
 export const watchTick = async (deps: FlowDeps): Promise<string[]> => {
   const out: string[] = [];
   for (const listed of await deps.registry.open()) {
-    let lane = listed;
-    if (listed.slice && memoryKill(listed)) {
-      lane = { ...listed, reason: "memory limit" };
+    // Settling an earlier claim may have taken long enough for this lane to claim or close.
+    let lane = await deps.registry.read(listed.key);
+    if (!lane || statusOf(lane) === "closed") continue;
+    const reason = memoryKill(lane);
+    if (reason) {
+      lane = { ...lane, reason };
       await deps.registry.write(lane);
-      out.push(`LANE_OOM ${lane.key} the kernel ended a process at the lane's memory limit`);
+      const limit = reason === "memory limit" ? "the lane's memory limit" : "a shared memory limit";
+      out.push(`LANE_OOM ${lane.key} the kernel ended a process at ${limit}`);
     }
     if (statusOf(lane) !== "done-claimed" || !lane.claim) continue;
     const claim = lane.claim;
