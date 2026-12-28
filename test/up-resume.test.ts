@@ -127,10 +127,13 @@ describe("dori up --resume", () => {
         w.processInfoFails = false;
         lead.foreground = "-bash";
       },
-      () =>
-        (lead.foreground = [
+      () => (lead.foreground = [{ name: "node", argv: ["node", "/opt/omo", "--session", "x"] }]),
+      () => {
+        lead.status = "idle";
+        lead.foreground = [
           { name: "omo", argv: ["omo", "--session", "/s/x_01a2bafd-e4fd-7851-91c8-d659477d2eef.jsonl"] },
-        ]),
+        ];
+      },
     );
     w.calls.length = 0;
     expect((await resume()).slice(0, 2)).toEqual(["RESUMED lead w1:p6", "KEPT duty w1:p3"]);

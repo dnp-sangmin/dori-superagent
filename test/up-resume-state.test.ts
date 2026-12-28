@@ -60,13 +60,41 @@ describe("dori up --resume: whose session, whose pane", () => {
       ["shell", [omo, shell]],
       ["shell", []],
       ["idle", [shell]],
+      ["shell", [{ name: "bash", argv: ["bash", "deploy.sh"] }]],
+      ["idle", [{ name: "omo", argv: ["omo", "--session", "notes"] }]],
     ] as const) {
       Object.assign(lead, { status, foreground, ran: [] });
       expect((await resume())[0]).toBe("KEPT lead w1:p2");
       expect(lead.ran).toEqual([]);
     }
     Object.assign(lead, { status: "shell", foreground: [shell] });
+    w.jobs = "  1 Ss\n  100 T\n";
+    expect((await resume())[0]).toBe("KEPT lead w1:p2");
+    w.jobs = "";
     expect((await resume())[0]).toBe("RESUMED lead w1:p2");
+  });
+
+  test("hc goes on calling a suspended agent idle: its shell is not typed into, one with nothing behind it is", async () => {
+    const { w, resume, sent } = setup("hc");
+    await resume("/w");
+    for (const t of w.hc.terminals.values()) t.foreground = { name: "bun", argv: ["bun"], pid: 4242 };
+    const lead = w.hc.terminals.get("t1")!;
+    lead.foreground = { name: "zsh", argv: ["-zsh"], pid: 900 };
+    w.hc.calls.length = 0;
+    w.jobs = "900 T+\n";
+    expect((await resume())[0]).toBe("KEPT lead hc:t1");
+    expect(sent()).toEqual([]);
+    w.jobs = "900 S\n";
+    expect((await resume())[0]).toBe("RESUMED lead hc:t1");
+  });
+
+  test("a conversation comes back in its own directory, whatever directory is given later", async () => {
+    const { w, resume, reboot } = setup("hc");
+    await resume("/a");
+    reboot();
+    await resume("/b");
+    const cwds = w.hc.calls.filter((c) => c.includes("--cwd")).map((c) => c[c.indexOf("--cwd") + 1]);
+    expect(cwds).toEqual(["/a", "/a", "/b", "/b"]);
   });
 
   test("roles on two runtimes: one does not get the other's group", async () => {
@@ -83,7 +111,7 @@ describe("dori up --resume: whose session, whose pane", () => {
     const lock = join(d.store.root, "up.lock");
     const held = acquire(d, lock);
     const run = () => captureIo(() => main(["up", "--resume", "--cwd", d.store.root], d));
-    await expect(run()).rejects.toThrow("another dori up --resume runs in this home");
+    await expect(run()).rejects.toThrow("another dori up runs in this home");
     expect(d.store.roles()).toEqual({});
     if ("nonce" in held) release(d, held.nonce, lock);
     expect((await run()).out).toContain("OPENED lead hc:t1");

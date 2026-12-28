@@ -1,15 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { basename, join } from "node:path";
-import { ORDER, type Opened, roleSession, saveUpState, upLine, upState } from "./cli-up.ts";
+import {
+  ORDER,
+  type Opened,
+  roleSession,
+  saveUpState,
+  underUpLock,
+  upLine,
+  upState,
+  type AgentSession,
+} from "./cli-up.ts";
+import { shq } from "./delivery.ts";
 import type { Deps } from "./harness.ts";
-import { acquire, release } from "./loop-lock.ts";
 import { drainForward, moveInbox } from "./migrate-inbox.ts";
-import { Refusal } from "./refusal.ts";
 import { refFromText, refText } from "./refs.ts";
-import { interactiveShellInFront } from "./runtime/foreground.ts";
 import { groupId } from "./runtime/group.ts";
-import { type CreateSpec, openSession, type Probe, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
+import { type CreateSpec, openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
+import { heldBy } from "./up-pane.ts";
 
 const RUNTIME_WAIT_S = 60;
 const RESTARTED =
@@ -35,60 +42,12 @@ const grouped = (d: Deps, ref: SessionRef): SessionRef => ({
   group: ref.group ?? (ref.runtime === "herdr" ? ref.id.slice(0, ref.id.indexOf(":")) : groupId(d.store.root)),
 });
 
-/** `new-conversation`: the role is back, its session was not known. `busy`: see `revived`. */
+/** `new-conversation`: the role is back, its session was not known. `busy`: herdr reopened it, and it works. */
 export type RoleUp = {
   readonly role: Role;
   readonly ref: SessionRef;
   readonly did: "kept" | "opened" | "resumed" | "new-conversation" | "busy";
 };
-
-/**
- * When herdr's server comes back it reopens an agent by itself, as `omo --session <file>` and nothing more: no role
- * instructions, no model. Such an agent looks alive and is not the role. The file names its session.
- */
-const revived = (probe: Probe): { pid: number | undefined; session: string | undefined } | undefined => {
-  const found = probe.foreground?.find(
-    ({ argv }) => argv.length === 3 && basename(argv[0] ?? "") === "omo" && argv[1] === "--session",
-  );
-  return (
-    found && {
-      pid: found.pid,
-      session: /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(found.argv[2] ?? "")?.[1],
-    }
-  );
-};
-
-/**
- * Nothing but shells at a prompt. `shellInFront` is not enough to type a command: it is also true for a shell beside a
- * live agent and for a foreground nobody could read. herdr goes on naming an agent that was suspended.
- */
-const bareShell = (ref: SessionRef, { status, foreground = [] }: Probe): boolean =>
-  foreground.length > 0 &&
-  foreground.every((process) => interactiveShellInFront([process])) &&
-  (ref.runtime !== "herdr" || status === "shell");
-
-const SETTLE_S = 15;
-
-/**
- * Right after herdr's server starts it lists a pane whose process it cannot name yet, or whose shell it is about to
- * start the agent in. Neither says what the pane will hold, so it gets a moment to settle.
- */
-async function settled(
-  rt: SessionRuntime,
-  ref: SessionRef,
-  isAgent: boolean,
-  sleep: (ms: number) => Promise<void>,
-): Promise<Probe> {
-  let probe = await rt.probe(ref);
-  const open = (p: Probe): boolean =>
-    p.status !== "gone" &&
-    (!p.foreground?.length || (isAgent && (bareShell(ref, p) || (p.status === "working" && revived(p) !== undefined))));
-  for (let i = 0; ref.runtime === "herdr" && i < SETTLE_S && open(probe); i++) {
-    await sleep(1_000);
-    probe = await rt.probe(ref);
-  }
-  return probe;
-}
 
 const running = (pid: number): boolean => {
   try {
@@ -110,28 +69,30 @@ export type UpResumeOptions = {
  */
 export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = {}): Promise<readonly RoleUp[]> {
   const { sleep = Bun.sleep, alive = running } = opts;
-  const path = join(d.store.root, "up.lock");
-  const lock = acquire(d, path);
-  if ("holder" in lock) throw new Refusal(`another dori up --resume runs in this home (${lock.holder})`);
-  try {
+  return await underUpLock(d, async () => {
     const main = d.runtimes.default;
     const stored = Object.values(d.store.roles()).map((ref) => d.runtimes.for(ref));
     for (const rt of new Set([main, ...stored])) await runtimeUp(rt, sleep);
     const saved = upState(d);
     const cwd = given ?? saved?.cwd ?? process.cwd();
     const sessions = { ...saved?.sessions };
-    const record = (role: Role, id: string, refs: readonly (SessionRef | undefined)[]): void => {
-      sessions[role] = { id, refs: refs.flatMap((ref) => (ref ? [refText(ref)] : [])) };
+    const record = (role: Role, session: AgentSession, refs: readonly (SessionRef | undefined)[]): void => {
+      sessions[role] = { ...session, refs: refs.flatMap((ref) => (ref ? [refText(ref)] : [])) };
       saveUpState(d, { cwd, sessions });
     };
     /** The role is in its new terminal; its messages follow. Every step can be cut off and done again. */
-    const settleIn = async (role: Role, id: string | undefined, from: SessionRef | undefined, to: SessionRef) => {
+    const settleIn = async (
+      role: Role,
+      session: AgentSession | undefined,
+      from: SessionRef | undefined,
+      to: SessionRef,
+    ): Promise<void> => {
       d.store.setRole(role, to);
       if (from && refText(from) !== refText(to)) {
         await moveInbox(d, from, to, { sleep });
         await drainForward(d, from, to, { sleep });
       }
-      if (id !== undefined) record(role, id, [to]);
+      if (session) record(role, session, [to]);
     };
     const opened: Opened = {};
     const done: RoleUp[] = [];
@@ -141,28 +102,31 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       const mine = old && sessions[role]?.refs.includes(refText(old)) ? sessions[role] : undefined;
       if (old && mine && mine.refs.length > 1) {
         old = refFromText(mine.refs.at(-1) ?? "");
-        await settleIn(role, mine.id, refFromText(mine.refs[0] ?? ""), old);
+        await settleIn(role, mine, refFromText(mine.refs[0] ?? ""), old);
       }
       const own = old && d.runtimes.for(old);
-      const probe = old && own && (await settled(own, old, isAgent, sleep));
-      const stray = isAgent && old?.runtime === "herdr" && probe ? revived(probe) : undefined;
-      const bare = old !== undefined && probe !== undefined && bareShell(old, probe);
+      const { held, cwd: paneCwd } =
+        old && own ? await heldBy(d, own, old, isAgent, sleep) : { held: { by: "nobody" } as const, cwd: undefined };
+      const stray = held.by === "reopened" ? held : undefined;
       let ref = old;
       let did: RoleUp["did"] = stray ? "busy" : "kept";
-      if (!ref || !probe || probe.status === "gone" || bare || (stray && probe.status !== "working")) {
+      if (!ref || held.by === "nobody" || held.by === "shell" || stray?.idle) {
         // An omo host session is an agent, not a terminal a role's command can be started in.
         const rt = own && own.kind !== "omo-host" ? own : main;
         const known = stray?.session ?? mine?.id;
         did = !old ? "opened" : isAgent && !known ? "new-conversation" : "resumed";
-        const id = isAgent ? (known ?? randomUUID()) : undefined;
+        // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
+        const at = (known === mine?.id ? mine?.cwd : paneCwd) ?? cwd;
+        const session = isAgent ? { id: known ?? randomUUID(), cwd: at } : undefined;
         // Written before the agent opens under this id, so a run cut off here still knows it.
-        if (id !== undefined) record(role, id, [old]);
-        const { spec, command } = roleSession(d, rt, role, cwd, opened, id);
-        if (ref && bare) await rt.start(ref, command);
+        if (session) record(role, session, [old]);
+        const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
+        if (ref && held.by === "shell")
+          await rt.start(ref, paneCwd === undefined || paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
         else {
           ref = old && stray ? await replace(rt, old, stray.pid, spec, command) : await openSession(rt, spec, command);
-          if (id !== undefined) record(role, id, [old, ref]);
-          await settleIn(role, id, old, ref);
+          if (session) record(role, session, [old, ref]);
+          await settleIn(role, session, old, ref);
         }
         if (role === "lead" && did === "resumed")
           d.store.enqueue(ref, { at: d.now(), from: "dori-up", text: RESTARTED });
@@ -171,9 +135,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       done.push({ role, ref, did });
     }
     return done;
-  } finally {
-    release(d, lock.nonce, path);
-  }
+  });
 
   /** The new pane first: closing the last one of a workspace closes the workspace. */
   async function replace(

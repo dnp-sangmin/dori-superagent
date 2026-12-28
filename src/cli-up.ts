@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { shq } from "./delivery.ts";
 import { prompt, type Deps } from "./harness.ts";
+import { acquire, release } from "./loop-lock.ts";
+import { Refusal } from "./refusal.ts";
 import { refText } from "./refs.ts";
 import { leadPrompt, leadAgent } from "./lead-profile.ts";
 import { groupId } from "./runtime/group.ts";
@@ -66,6 +68,7 @@ export const upLine = (d: Deps, kind: string, at: Opened): string => {
   return `UP runtime=${kind} lead=${show("lead")} duty=${show("duty")} loop=${show("duty-loop")} hourly=${show("hourly-loop")} home=${d.store.root}`;
 };
 
+export type AgentSession = { readonly id: string; readonly cwd: string };
 /**
  * For `dori up --resume`: where the roles work, and the agent session of the lead and duty. `refs`: the terminals that
  * session belongs to, two of them while it moves from the first to the last. A role that sits anywhere else was opened
@@ -73,7 +76,7 @@ export const upLine = (d: Deps, kind: string, at: Opened): string => {
  */
 export type UpState = {
   readonly cwd: string;
-  readonly sessions: Partial<Record<Role, { readonly id: string; readonly refs: readonly string[] }>>;
+  readonly sessions: Partial<Record<Role, AgentSession & { readonly refs: readonly string[] }>>;
 };
 const upFile = (d: Deps): string => join(d.store.root, "up.json");
 export const upState = (d: Deps): UpState | undefined =>
@@ -81,6 +84,18 @@ export const upState = (d: Deps): UpState | undefined =>
 export function saveUpState(d: Deps, state: UpState): void {
   writeFileSync(`${upFile(d)}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
   renameSync(`${upFile(d)}.tmp`, upFile(d));
+}
+
+/** One `dori up`, with or without `--resume`, at a time: two would open the roles twice. */
+export async function underUpLock<T>(d: Deps, body: () => Promise<T>): Promise<T> {
+  const path = join(d.store.root, "up.lock");
+  const lock = acquire(d, path);
+  if ("holder" in lock) throw new Refusal(`another dori up runs in this home (${lock.holder})`);
+  try {
+    return await body();
+  } finally {
+    release(d, lock.nonce, path);
+  }
 }
 
 /**
