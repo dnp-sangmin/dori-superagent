@@ -3,7 +3,7 @@ import type { SweepAct } from "./freshness.ts";
 import { laneGoalActive } from "./goal-record.ts";
 import { pauseAsked } from "./pause.ts";
 import { type Lane, statusOf } from "./registry.ts";
-import { stoppedByProvider } from "./reports.ts";
+import { type Progress, stoppedByProvider } from "./reports.ts";
 import { runtimesOf } from "./run.ts";
 import { readScreen, sendVerified } from "./sessions.ts";
 
@@ -18,16 +18,34 @@ type Sweep = {
   readonly acts: SweepAct[];
 };
 
+/** The messages of this stop. Only a new report ends the count: the turn that a message starts shows as work and can fail again. */
+const wakesOf = ({ wakes }: Lane, { lastReport }: Progress): number =>
+  wakes && wakes.at >= Date.parse(lastReport?.at ?? "1970") ? wakes.count : 0;
+
 /**
  * Tells a stalled lane to go on when it was its model provider that ended the turn. Nothing outside the lane says that
  * the provider is back, so the message itself is the try: one per nudgeAfterMin, and after MOST_WAKES a person is told.
  * A goal that is still active goes on by itself.
+ *
+ * `fresh`: this sweep is the first to see the stall. It is named then, but not for each message that failed too.
  */
-export const wakeStopped = async ({ deps, ref, now, acts }: Sweep, { key, wakes }: Lane): Promise<void> => {
+export const wakeStopped = async (
+  { deps, ref, now, acts }: Sweep,
+  record: Lane,
+  progress: Progress,
+  fresh: boolean,
+): Promise<void> => {
   const { stateDir, sessionsDir, defaultCwd, nudgeAfterMin } = deps.config;
-  const count = wakes?.count ?? 0;
-  if (count > MOST_WAKES || now - (wakes?.at ?? 0) < nudgeAfterMin * 60_000) return;
-  if (!stoppedByProvider(await readScreen(runtimesOf(deps), ref))) return;
+  const { key, wakes } = record;
+  const count = wakesOf(record, progress);
+  const due = count <= MOST_WAKES && now - (wakes?.at ?? 0) >= nudgeAfterMin * 60_000;
+  if (!fresh && !due) return;
+  const stopped = stoppedByProvider(await readScreen(runtimesOf(deps), ref));
+  if (fresh && !(stopped && count > 0)) {
+    const held = pauseAsked(stateDir, key) ? "; a pause was asked for, so it is not told to go on" : "";
+    acts.push({ kind: "stalled", lane: key, detail: progress.lastEvent.text + held });
+  }
+  if (!stopped || !due) return;
   // Read after the screen: someone may have paused, claimed or closed the lane since the sweep read it.
   const lane = await deps.registry.read(key);
   if (!lane || statusOf(lane) !== "working" || pauseAsked(stateDir, key)) return;
@@ -46,17 +64,4 @@ export const wakeStopped = async ({ deps, ref, now, acts }: Sweep, { key, wakes 
   }
   const latest = await deps.registry.read(key);
   if (latest) await deps.registry.write({ ...latest, wakes: { count: count + 1, at: now } });
-};
-
-/** The lane runs again, so its next stop is counted from zero. */
-export const forgetWakes = async (deps: FlowDeps, lane: Lane): Promise<Lane> => {
-  if (!lane.wakes) return lane;
-  const rested = { ...lane, wakes: undefined };
-  await deps.registry.write(rested);
-  return rested;
-};
-
-export const stallAct = (deps: FlowDeps, lane: string, why: string): SweepAct => {
-  const held = pauseAsked(deps.config.stateDir, lane) ? "; a pause was asked for, so it is not told to go on" : "";
-  return { kind: "stalled", lane, detail: why + held };
 };

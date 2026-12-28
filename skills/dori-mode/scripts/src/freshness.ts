@@ -8,7 +8,7 @@ import { closedMeanwhile, readScreen, sendVerified } from "./sessions.ts";
 import { type Lane, sessionOf, statusOf } from "./registry.ts";
 import { type Progress, ReportError, reportLine, Reports } from "./reports.ts";
 import { Supervision, type SupervisionResult } from "./supervision.ts";
-import { forgetWakes, stallAct, wakeStopped } from "./wake.ts";
+import { wakeStopped } from "./wake.ts";
 
 export const lastReportLine = (screen: string, key: string): string | null => {
   const grammar = new RegExp(
@@ -180,14 +180,13 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
         return;
       }
     }
-    if (progress?.state === "stalled" && previous?.state !== "stalled" && !supervisedHung)
-      acts.push(stallAct(deps, lane.key, progress.lastEvent.text));
-    if (progress?.state === "stalled") return await wakeStopped({ deps, ref, now, acts }, latest);
+    if (progress?.state === "stalled")
+      return wakeStopped({ deps, ref, now, acts }, latest, progress, previous?.state !== "stalled" && !supervisedHung);
     // A blocker, question, halted or done lane is not nudged, but its report still reaches the thread.
     const running = !progress || progress.state === "running";
     const heard = Math.max(lastHeard(lane), progress?.lastReport ? Date.parse(progress.lastReport.at) : 0);
     const silentMin = Math.round((now - heard) / 60_000);
-    let current = await forgetWakes(deps, latest);
+    let current = latest;
     if (running && silentMin >= deps.config.nudgeAfterMin && (current.lastNudgeAt ?? 0) < heard) {
       const delivery = await sendVerified(
         runtimesOf(deps),

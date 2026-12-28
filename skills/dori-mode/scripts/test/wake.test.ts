@@ -162,13 +162,59 @@ test("a message that was not typed is tried again on the next sweep", async () =
   expect(w.wakes()).toHaveLength(1);
 });
 
-test("a lane that worked again and stops again is counted anew", async () => {
+/** The turn a message starts is seen at work, and then fails like the one before. */
+const retry = async () => {
+  w.show(" Working (3m 2s)\n❯ ", "working");
+  const lines = await w.sweep(5);
+  w.show(STOPPED);
+  return [...lines, ...(await w.sweep(5))];
+};
+
+test("a try that is seen at work and fails is still one of the six, 20 minutes apart, and prints no new stall", async () => {
+  w.show(STOPPED);
+  const lines = await w.sweep(20);
+  for (let i = 0; i < 30; i++) lines.push(...(await retry()));
+  expect(w.wakes()).toHaveLength(6);
+  expect(lines).toEqual([
+    "idle prompt without Working or a fresh report",
+    "still stopped after 6 messages to go on; no more are sent",
+  ]);
+});
+
+test("a lane that went on after a message and then stops for another reason is named again", async () => {
+  w.show(STOPPED);
+  await w.sweep(20);
+  w.show(" Working (3m 2s)\n❯ ", "working");
+  await w.sweep(5);
+  w.show(`Error: compaction failed\n${box("", "idle")}`, "idle");
+  expect(await w.sweep(30)).toEqual(["compaction failed"]);
+  expect(w.wakes()).toHaveLength(1);
+});
+
+test("a lane that reported since its last message is counted anew", async () => {
   w.show(STOPPED);
   await w.sweep(140);
   expect(w.wakes()).toHaveLength(6);
-  w.show(" Working (3m 2s)\n❯ ", "working");
-  await w.sweep(5);
-  w.show(STOPPED);
-  await w.sweep(5);
+  new Reports(state.dir).report(lane.key, "milestone", "went on", w.clock.at + 60_000);
+  expect(await w.sweep(25)).toEqual(["idle prompt without Working or a fresh report"]);
   expect(w.wakes()).toHaveLength(7);
+});
+
+test("a pause that was typed but not confirmed is lifted only once the goal reads active", async () => {
+  w.show(" Working (3m 2s)\n❯ ", "working");
+  expect((await pauseLane(w.deps, lane, "wait")).lines[0]).toContain("PAUSE_UNVERIFIED");
+  // Asked once more, now of a lane that takes no text: the first command still stands.
+  const refuse: Runner = async (argv, opts) =>
+    argv.includes("send") ? { code: 9, out: "", err: "blocked" } : w.deps.run(argv, opts);
+  expect((await pauseLane({ ...w.deps, run: refuse }, lane, "wait")).code).toBe(3);
+  expect((await resumeLane(w.deps, lane, "go on")).lines[0]).toContain("RESUME_UNVERIFIED");
+  expect(pauseAsked(state.dir, lane.key)).toBe(true);
+  const run: Runner = async (argv, opts) => {
+    const sent = await w.deps.run(argv, opts);
+    if (argv.at(-1) === "/goal resume") w.show(" Goal active\n Working (3m 2s)\n❯ ", "working");
+    return sent;
+  };
+  const lifted = await resumeLane({ ...w.deps, run }, lane, "go on");
+  expect([lifted.code, lifted.lines[0]]).toEqual([0, expect.stringContaining("its unconfirmed pause is lifted")]);
+  expect(pauseAsked(state.dir, lane.key)).toBe(false);
 });

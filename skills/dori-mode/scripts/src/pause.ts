@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { AGENT_SESSION_KINDS, type SessionRef } from "../../../../src/runtime/types.ts";
@@ -54,9 +54,11 @@ const goalCommand = async (
 
 /**
  * Kept from the moment a pause is asked for until it is confirmed or lifted: a pause that could not be confirmed leaves
- * the lane `working`, and yet someone said wait. A file of its own, because a sweep may write the record meanwhile.
+ * the lane `working`, and yet someone said wait. A file of its own, because a sweep may write the record meanwhile. It
+ * holds NOT_TYPED once the goal command was refused, for then the goal is as it was.
  */
 const requestFile = (stateDir: string, key: string): string => join(stateDir, "pause-requests", key);
+const NOT_TYPED = "not typed";
 export const pauseAsked = (stateDir: string, key: string): boolean => existsSync(requestFile(stateDir, key));
 export const dropPauseRequest = (stateDir: string, key: string): void =>
   rmSync(requestFile(stateDir, key), { force: true });
@@ -72,11 +74,13 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   const ref = sessionOf(lane);
   if (!ref) return { lane, lines: [`PAUSE_UNVERIFIED ${lane.key} has no pane, so its goal cannot be paused`], code: 3 };
   const request = requestFile(deps.config.stateDir, lane.key);
+  const typedBefore = existsSync(request) && readFileSync(request, "utf8") !== NOT_TYPED;
   mkdirSync(dirname(request), { recursive: true });
-  writeFileSync(request, new Date(deps.clock.now()).toISOString());
+  writeFileSync(request, "asked");
   // The goal first: stopping the running turn must not hand off to a goal continuation. sendVerified delivers it under
   // the status it reads, so a working agent gets it as queued input ("working"), an idle one under "idle".
   const goal = await goalCommand(deps, ref, "/goal pause", PAUSED_SHOWN, "paused");
+  if (goal === "failed" && !typedBefore) writeFileSync(request, NOT_TYPED);
   if (goal !== "confirmed")
     return { lane, lines: [`PAUSE_UNVERIFIED ${lane.key} /goal pause ${goal}; lane left ${status}`], code: 3 };
   const at = new Date(deps.clock.now()).toISOString();
@@ -98,22 +102,22 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
 };
 
 export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Promise<PauseResult> => {
-  if (statusOf(lane) !== "paused" && pauseAsked(deps.config.stateDir, lane.key)) {
-    dropPauseRequest(deps.config.stateDir, lane.key);
-    return {
-      lane,
-      lines: [`RESUMED ${lane.key} its unconfirmed pause is lifted; lane stays ${statusOf(lane)}`],
-      code: 0,
-    };
-  }
-  if (statusOf(lane) !== "paused")
-    return { lane, lines: [`NOT_RESUMED ${lane.key} is ${statusOf(lane)}, not paused`], code: 2 };
+  const { stateDir } = deps.config;
+  const status = statusOf(lane);
+  const asked = status !== "paused" && pauseAsked(stateDir, lane.key);
+  if (status !== "paused" && !asked)
+    return { lane, lines: [`NOT_RESUMED ${lane.key} is ${status}, not paused`], code: 2 };
   const ref = sessionOf(lane);
   if (!ref)
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} has no pane, so its goal cannot be resumed`], code: 3 };
-  const goal = await goalCommand(deps, ref, "/goal resume", RESUMED_SHOWN, "active");
+  const typed = !asked || readFileSync(requestFile(stateDir, lane.key), "utf8") !== NOT_TYPED;
+  const goal = typed ? await goalCommand(deps, ref, "/goal resume", RESUMED_SHOWN, "active") : "confirmed";
   if (goal !== "confirmed")
-    return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} /goal resume ${goal}; lane left paused`], code: 3 };
+    return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} /goal resume ${goal}; lane left ${status}`], code: 3 };
+  if (asked) {
+    dropPauseRequest(stateDir, lane.key);
+    return { lane, lines: [`RESUMED ${lane.key} its unconfirmed pause is lifted; lane stays ${status}`], code: 0 };
+  }
   const now = deps.clock.now();
   // Quiet time starts again at the resume: a long pause must not turn into an instant nudge.
   const resumed = withStatus(lane, beforePause(lane), note, new Date(now).toISOString(), {
