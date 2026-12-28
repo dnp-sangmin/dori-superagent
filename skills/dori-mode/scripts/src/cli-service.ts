@@ -73,7 +73,8 @@ const thisHost = (): Host => {
 export async function servicesDown(): Promise<string> {
   if (!existsSync(tablePath())) return "";
   try {
-    const { lines } = await status(readTable(), thisHost());
+    const host = { ...thisHost(), run: (argv: readonly string[]) => run(argv, { timeoutMs: 10_000 }) };
+    const { lines } = await status(readTable(), host);
     return lines.flatMap((line) => /^DOWN (\S+)/.exec(line)?.[1] ?? []).join(" ");
   } catch (e) {
     if (e instanceof ServiceError) return `not checked: ${e.message}`;

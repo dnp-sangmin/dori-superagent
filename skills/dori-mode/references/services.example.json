@@ -5,7 +5,7 @@
     "when": "login",
     "keepChildren": true,
     "env": {
-      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     }
   },
   {

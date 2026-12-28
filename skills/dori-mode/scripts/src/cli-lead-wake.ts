@@ -2,7 +2,7 @@ import { writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Command } from "./cli-context.ts";
 import { servicesDown } from "./cli-service.ts";
-import { LeadWake } from "./lead-wake.ts";
+import { LeadWake, serviceNews } from "./lead-wake.ts";
 import { run } from "./run.ts";
 
 const SHELL = /^-?(?:sh|ash|bash|dash|zsh|ksh|fish|busybox)$/;
@@ -44,17 +44,19 @@ export const leadWake: Command = async ({ config }) => {
   const lead = await leadPid();
   const wake = new LeadWake(join(config.stateDir, "wake"));
   print("LEAD_WAKE_READY");
-  let down = "";
-  for (let i = 0; alive(lead); i++) {
+  const news = serviceNews();
+  let check: Promise<void> | undefined;
+  for (let i = 1; alive(lead); i++) {
     const lines = wake.look();
     if (lines === undefined) return print("LEAD_WAKE_REPLACED: a newer dori lead-wake reads for this lead");
     for (const line of lines) print(line);
-    if (i % CHECK_SERVICES_EVERY === CHECK_SERVICES_EVERY - 1) {
-      // A watcher that is down looks like a quiet one.
-      const now = await servicesDown();
-      if (now !== down) print(now === "" ? "SERVICES_UP" : `SERVICES_DOWN ${now}`);
-      down = now;
-    }
+    // A watcher that is down looks like a quiet one. Beside the loop: a slow supervisor holds no message up.
+    if (i % CHECK_SERVICES_EVERY === 0 && check === undefined)
+      check = servicesDown().then((down) => {
+        const line = news(down);
+        if (line !== undefined) print(line);
+        check = undefined;
+      });
     await Bun.sleep(1_000);
   }
 };

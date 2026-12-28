@@ -139,6 +139,8 @@ test("the shipped tables are accepted, each alone and both together", () => {
   const [services, watchers] = [read("services"), read("watchers")];
   const all = parseServices([...services, ...watchers]);
   expect(all).toHaveLength(services.length + watchers.length);
+  // The host guard runs sysctl, which macOS keeps in /usr/sbin.
+  expect(all.find((s) => s.name === "dori.guard")?.env?.["PATH"]?.split(":")).toContain("/usr/sbin");
   // These two read Slack as a user; presence does not start without the cookie.
   for (const name of ["dori.inbound", "dori.presence"])
     expect(Object.keys(all.find((s) => s.name === name)?.env ?? {}).sort()).toEqual([

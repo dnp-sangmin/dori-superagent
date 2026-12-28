@@ -31,6 +31,16 @@ const messageOf = (line: string): string | undefined => {
 /** A person waits on these; they come before what else the same look found. */
 const waiting = (line: string): boolean => /^INBOUND (?:unread|dm|edit:dm) /.test(line);
 
+/** Says which services are down only when that changes. */
+export function serviceNews(): (down: string) => string | undefined {
+  let last = "";
+  return (down) => {
+    if (down === last) return undefined;
+    last = down;
+    return down === "" ? "SERVICES_UP" : `SERVICES_DOWN ${down}`;
+  };
+}
+
 /** The whole lines after `from`, at most one chunk of them, and where the next look starts. */
 function linesAfter(path: string, from: number): { lines: string[]; next: number } {
   const fd = openSync(path, "r");

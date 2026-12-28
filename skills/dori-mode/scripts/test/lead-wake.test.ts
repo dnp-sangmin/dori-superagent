@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LeadWake } from "../src/lead-wake.ts";
+import { servicesDown } from "../src/cli-service.ts";
+import { LeadWake, serviceNews } from "../src/lead-wake.ts";
 import { withState } from "./fakes.ts";
 
 const dm = (ts: string, text = "hi") => `INBOUND unread D1 - ${ts} U1 "${text}"`;
@@ -79,6 +80,29 @@ describe("dori lead-wake", () => {
     const wake = new LeadWake(state.dir);
     expect([wake.look(), wake.look(), wake.look()].flat().join("")).toBe(`${"x".repeat(40_000)}after`);
   });
+});
+
+test("services that are down are said when that changes, and a table that cannot be read is said too", async () => {
+  const news = serviceNews();
+  expect(["", "dori.guard", "dori.guard", "dori.guard dori.watch", ""].map(news)).toEqual([
+    undefined,
+    "SERVICES_DOWN dori.guard",
+    undefined,
+    "SERVICES_DOWN dori.guard dori.watch",
+    "SERVICES_UP",
+  ]);
+  const state = withState();
+  const before = process.env["DORI_CONFIG"];
+  try {
+    process.env["DORI_CONFIG"] = join(state.dir, "config.json");
+    expect(await servicesDown()).toBe("");
+    writeFileSync(join(state.dir, "services.json"), "[{");
+    expect(await servicesDown()).toContain("not checked:");
+  } finally {
+    if (before === undefined) delete process.env["DORI_CONFIG"];
+    else process.env["DORI_CONFIG"] = before;
+    state.done();
+  }
 });
 
 describe("the lead dies", () => {
