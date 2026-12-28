@@ -109,8 +109,19 @@ async function unload(h: Host, file: string): Promise<void> {
   throw new ServiceError(`${file} is still ending after ${STOP_WAIT / 2} s; run dori service install again`);
 }
 
+/** A unit systemd refused to load has nothing to stop. It must not keep its file, or no later install gets past it. */
+async function stopUnits(h: Host, units: readonly string[]): Promise<void> {
+  const stop = (names: readonly string[]) => h.run(["systemctl", "--user", "disable", "--now", ...names]);
+  if (units.length === 0 || (await stop(units)).code === 0) return;
+  for (const unit of units) {
+    const r = await stop([unit]);
+    if (r.code !== 0 && !/not loaded/i.test(r.err))
+      throw new ServiceError(`systemctl --user disable --now ${unit}: ${r.err}`);
+  }
+}
+
 async function remove(h: Host, files: readonly string[]): Promise<void> {
-  if (h.target === "systemd") await systemctl(h, ["disable", "--now"], files);
+  if (h.target === "systemd") await stopUnits(h, files);
   else for (const f of files) await unload(h, f);
   for (const f of files) rmSync(join(h.dir, f), { force: true });
   if (h.target === "systemd" && files.length > 0) await must(h, ["systemctl", "--user", "daemon-reload"]);

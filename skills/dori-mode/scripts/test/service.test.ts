@@ -88,6 +88,22 @@ test("systemd: arguments stay whole, times carry their zone, and a missed one ru
 });
 
 const onMac = { target: "launchd", home: "/home/d", table: "/home/d/a--b/services.json" } as const;
+test("systemd: an interval does not start again at every daemon-reload, which a busy machine does all the time", () => {
+  const tick = parseServices([{ name: "tick", run: ["/bin/true"], when: { every: 60 } }]);
+  const timer = render(tick, { target: "systemd", home: "/home/d", table: "/t" })["tick.timer"];
+  expect(timer).toContain("OnStartupSec=60\nOnUnitActiveSec=60\n");
+  expect(timer).not.toContain("OnActiveSec");
+});
+
+test("systemd: a zone nobody knows stops with the entry's name, before any file is written", () => {
+  const at = (zone: string) => parseServices([{ ...weekly, env: { TZ: zone } }]);
+  const where = { target: "systemd", home: "/home/d", table: "/t" } as const;
+  for (const zone of ["Asia/Seol", "asia/seoul", "KST-9", "+09:00", ""])
+    expect(() => render(at(zone), where)).toThrow("weekly: env.TZ");
+  for (const zone of ["Asia/Seoul", "UTC", "Etc/GMT-9", "Asia/Calcutta"])
+    expect(render(at(zone), where)["weekly.timer"]).toContain(zone);
+});
+
 test("launchd knows only the machine's zone: a time meant for another one stops with the entry's name", () => {
   expect(() => render(all, { ...onMac, zone: "Europe/Berlin" })).toThrow("weekly: launchd runs");
   expect(() => render(all, onMac)).toThrow("not known here");
