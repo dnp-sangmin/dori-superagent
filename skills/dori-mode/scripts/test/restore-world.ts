@@ -41,16 +41,23 @@ export const restoreWorld = () => {
     });
     const run: Runner = async (argv, opts) => {
       if (argv[0] === "ps") return { code: 0, out: hands.table, err: "" };
+      if (argv[2] === "run") {
+        const made = await base.run(argv, opts);
+        const { address } = JSON.parse(made.out) as { address: string };
+        Object.assign(world.terminals[address] ?? {}, { pid: 1_000 + Number(address.slice(1)) });
+        return made;
+      }
       const target = world.terminals[argv[3] ?? ""];
       const toShell = argv[2] === "send" && target?.foreground?.name === "zsh";
       const answer = await base.run(argv, opts);
       // The shell runs the line it is sent: omo is in front from then on, and works once it is spoken to.
-      if (toShell && target)
+      if (toShell && target) {
+        hands.table += `\n${(target.pid ?? 0) + 500} ${target.pid} ${argv.at(-1)}`;
         Object.assign(target, {
           status: { state: "idle", app: "omo" },
           foreground: { name: "omo", argv: ["omo"], pid: 7 },
         });
-      else if (argv[2] === "send" && target?.status && !hands.dieAfterSend)
+      } else if (argv[2] === "send" && target?.status && !hands.dieAfterSend)
         target.status = { ...target.status, state: "working" };
       return answer;
     };

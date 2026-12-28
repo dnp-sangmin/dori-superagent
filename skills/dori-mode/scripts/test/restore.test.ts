@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 import { restoreLanes } from "../src/restore.ts";
 import type { Runner } from "../src/run.ts";
@@ -34,6 +34,7 @@ test("every lane comes back in its own session and is woken once, however often 
 
 test("a lane that is alive, paused, finished or closed is not spoken to", async () => {
   w.world.terminals["t71"] = hcTerm();
+  w.hands.table = `901 900 omo --session ${sid(1)}`;
   await w.register(
     lane(1),
     lane(2, { status: "paused" }),
@@ -162,6 +163,60 @@ test("the lead hears once what came back, and nothing from a run that found ever
   const told = hcSent(w.world).filter((text) => text.startsWith("[DORI]"));
   expect(told).toHaveLength(1);
   expect(told[0]).toContain("1 lanes are back in their own sessions, 0 need a look");
+});
+
+test("two runs at once open each lane once", async () => {
+  await w.register(...[1, 2, 3, 4].map((n) => lane(n)));
+  const [a, b] = await Promise.all([restoreLanes(w.deps()), restoreLanes(w.deps())]);
+  expect([a.exitCode, b.exitCode].sort()).toEqual([0, 1]);
+  expect([...a.lines, ...b.lines]).toContain("RUNNING another dori restore is at work in this home");
+  expect(w.starts()).toHaveLength(4);
+});
+
+test("an agent that nothing ties to the lane is doubt, not a live lane; the lead in a reused id is not the lane", async () => {
+  w.world.terminals["t71"] = hcTerm();
+  w.hands.table = "901 900 omo --model m";
+  await w.register(lane(1));
+  const d = w.deps();
+
+  const unknown = await restoreLanes(d);
+  const lead = await restoreLanes({ ...d, config: { ...d.config, leadPane: "t71" } });
+
+  expect(unknown).toMatchObject({ exitCode: 1 });
+  expect(unknown.lines[0]).toStartWith("MISMATCH lane-1 hc:t71 runs an agent nothing ties");
+  expect(lead.lines[0]).toStartWith("WOKEN lane-1 hc:t2");
+});
+
+test("a lane file torn by the crash is named, and the other lanes come back", async () => {
+  await w.register(lane(1));
+  writeFileSync(w.deps().registry.path("lane-2"), '{"key":"lane-2","ti');
+  const r = await restoreLanes(w.deps());
+  expect(r.exitCode).toBe(1);
+  expect(r.lines.at(-1)).toBe("WOKEN lane-1 hc:t1");
+});
+
+test("a lane closed after the plan was made stays closed", async () => {
+  await w.register(...[1, 2, 3, 4].map((n) => lane(n)));
+  const d = w.deps();
+  const run: Runner = async (argv, opts) => {
+    if (argv[2] === "run") await d.registry.write(lane(4, { status: "closed" }));
+    return d.run(argv, opts);
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.lines).toContain("FAILED lane-4 was closed meanwhile");
+  expect((await d.registry.read("lane-4"))?.status).toBe("closed");
+});
+
+test("a session known only by its start time is not opened", async () => {
+  await w.register(lane(1, { sessionVia: "start-time" }));
+  expect((await restoreLanes(w.deps())).lines[0]).toStartWith("NO_SESSION lane-1 ");
+});
+
+test("where new lanes open in an omo host, a terminal lane is reopened on its own runtime", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const r = await restoreLanes({ ...d, config: { ...d.config, laneRuntime: "omo-host" } });
+  expect(r.lines).toEqual(["WOKEN lane-1 hc:t1"]);
 });
 
 test("a machine that stays busy delays the next lanes but never keeps them down", async () => {

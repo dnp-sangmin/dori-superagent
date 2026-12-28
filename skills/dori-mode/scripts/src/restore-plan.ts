@@ -8,19 +8,17 @@ import type { ChosenRuntimes } from "./run.ts";
 import { type Proc, procTable, resolveSession } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
 
-/** The lane's omo wherever it runs: opening its session a second time would let two agents write one conversation. */
-const runsAs = (table: readonly Proc[], lane: Lane, session: string | undefined): Proc | undefined =>
-  table.find(
-    (p) =>
-      (session !== undefined && p.cmd.includes(session)) || p.cmd.includes(`You are the ${lane.key} lane; report as`),
-  );
+const names = (cmd: string, lane: Lane, session: string | undefined): boolean =>
+  (session !== undefined && cmd.includes(session)) || cmd.includes(`You are the ${lane.key} lane; report as`);
 
 /**
- * omo with nothing but a session: how herdr brings an agent back after its server restarts. Such a lane runs without its
- * model, its permission flags, its extensions and its environment, so it is not the lane that was opened.
+ * How herdr itself brings an agent back after its server restarts: omo with nothing but the path of its session file.
+ * Such a lane runs without its model, permission flags, extensions and environment, so it is not the lane that was
+ * opened. dori gives the id, not a path, so an agentCommand without flags does not look like this.
  */
-export const isBare = (table: readonly Proc[], pid: number | undefined): boolean =>
-  /(?:^|\/)omo --session \S+$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
+export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | undefined): boolean =>
+  ref.runtime === "herdr" &&
+  /(?:^|\/)omo --session \S+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
 
 /** `ref` is where the lane was (to open) or is (to wake). */
 export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };
@@ -59,12 +57,20 @@ export const planRestore = async (
     if (recorded && ((proved && !shared) || sessionNamesLane(config.sessionsDir, cwdOf(lane), recorded, lane.key)))
       return recorded;
     const named = laneSession(config.sessionsDir, cwdOf(lane), lane.key, Date.parse(lane.openedAt));
-    return named ?? (shared ? undefined : recorded);
+    return named ?? (shared || lane.sessionVia === "start-time" ? undefined : recorded);
   };
   const resolveIn = (ref: SessionRef, lane: Lane) =>
     resolveSession(ref, cwdOf(lane), table, { run: deps.run, rts, sessionsDir: config.sessionsDir });
   const toOpen: Found[] = [];
   const toWake: Found[] = [];
+  /** An agent this boot opened and has not woken yet; false when there is no such step. */
+  const wakeLater = (found: Found): boolean => {
+    const step = journal.of(found.lane.key, found.ref);
+    if (!step || step.woken) return false;
+    if (dryRun) lines.push(`WOULD_WAKE ${found.lane.key} ${formatRef(found.ref)}`);
+    else toWake.push(found);
+    return true;
+  };
   for (const lane of lanes.sort((a, b) => a.key.localeCompare(b.key))) {
     const status = statusOf(lane);
     const old = sessionOf(lane);
@@ -84,43 +90,45 @@ export const planRestore = async (
       continue;
     }
     const hit = await resolveIn(old, lane);
-    if (session && hit.id === session && isBare(table, hit.pid)) {
-      if (agent === "working")
-        fail(
-          `BARE ${lane.key} ${formatRef(old)} was reopened by ${old.runtime} without the lane's flags and is working; left alone`,
-        );
+    if (session && hit.id === session && isBare(old, table, hit.pid)) {
+      if (agent === "working" || agent === "blocked")
+        fail(`BARE ${lane.key} ${formatRef(old)} runs without the lane's flags and is ${agent}; left alone`);
       else if (dryRun)
         lines.push(`WOULD_OPEN ${lane.key} session=${session} in place of the bare omo in ${formatRef(old)}`);
       else toOpen.push({ lane, ref: old, session });
       continue;
     }
+    const cmd = table.find((p) => p.pid === hit.pid)?.cmd ?? "";
+    const proved = hit.via === "argv" || hit.via === "child-env";
     if (agent !== undefined) {
-      const proved = hit.via === "argv" || hit.via === "child-env";
-      const theirs =
-        !session ||
-        !proved ||
-        hit.id === session ||
-        sessionNamesLane(config.sessionsDir, cwdOf(lane), hit.id, lane.key);
-      if (theirs) {
-        const step = session ? journal.of(lane.key, old) : undefined;
-        if (session && step && !step.woken) toWake.push({ lane, ref: old, session });
-        else lines.push(`LIVE ${lane.key} ${formatRef(old)}`);
+      const ours =
+        (session !== undefined && hit.id === session) ||
+        names(cmd, lane, session) ||
+        (proved && sessionNamesLane(config.sessionsDir, cwdOf(lane), hit.id, lane.key));
+      if (ours) {
+        if (!session || !wakeLater({ lane, ref: old, session })) lines.push(`LIVE ${lane.key} ${formatRef(old)}`);
         continue;
       }
       // A runtime that starts afresh gives an old id to a new terminal: the lead's, or another lane's.
-      if (old.id !== config.leadPane && !lanes.some((l) => l.key !== lane.key && l.session === hit.id)) {
-        fail(`MISMATCH ${lane.key} ${formatRef(old)} runs session ${hit.id}, the registry has ${session}; left alone`);
+      const others = lanes.some(
+        (l) =>
+          l.key !== lane.key &&
+          statusOf(l) !== "closed" &&
+          ((hit.id !== "" && l.session === hit.id) || names(cmd, l, l.session || undefined)),
+      );
+      if (old.id !== config.leadPane && !others) {
+        const runs = proved ? `session ${hit.id}, the registry has ${session}` : "an agent nothing ties to this lane";
+        fail(`MISMATCH ${lane.key} ${formatRef(old)} runs ${runs}; left alone`);
         continue;
       }
     }
     // In its own terminal but not shown by the runtime yet: a run of this boot was cut off while it started.
     if (session && hit.id === session && hit.pid !== undefined) {
-      const step = journal.of(lane.key, old);
-      if (step && !step.woken && !dryRun) toWake.push({ lane, ref: old, session });
-      else fail(`NOT_SHOWN ${lane.key} runs as pid ${hit.pid} in ${formatRef(old)}, which shows no agent; left alone`);
+      if (!wakeLater({ lane, ref: old, session }))
+        fail(`NOT_SHOWN ${lane.key} runs as pid ${hit.pid} in ${formatRef(old)}, which shows no agent; left alone`);
       continue;
     }
-    const elsewhere = runsAs(table, lane, session);
+    const elsewhere = table.find((p) => names(p.cmd, lane, session));
     if (elsewhere)
       fail(`ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, not in ${formatRef(old)}; left alone`);
     else if (!session)

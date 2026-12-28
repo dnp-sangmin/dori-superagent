@@ -63,3 +63,17 @@ test("a lane whose run was cut off while its omo was starting is waited for and 
   expect(next).toEqual({ exitCode: 0, lines: ["WOKEN lane-1 herdr:w1:p51"] });
   expect(done(w, "run")).toHaveLength(1);
 });
+
+test("a bare omo that starts a turn after the plan was made is not closed", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const pane = { id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}`, status: "idle" };
+  const d = herdr(w, [pane]);
+  const run: typeof d.run = async (argv, opts) => {
+    if (argv[2] === "create") pane.status = "working";
+    return d.run(argv, opts);
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.exitCode).toBe(1);
+  expect(r.lines[0]).toStartWith("FAILED lane-1 BARE in herdr:w1:p1 and working");
+  expect(done(w, "close")).not.toContain("w1:p1");
+});

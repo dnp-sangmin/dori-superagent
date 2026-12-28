@@ -9,7 +9,12 @@ import type { Runner } from "./run.ts";
 const BUSY_PERCENT = 60;
 
 /** What this boot already did for a lane. `waking` is written before the text is sent, `woken` after. */
-type Step = { readonly opened: string; readonly waking?: string; readonly woken?: string };
+type Step = {
+  readonly opened: string;
+  /** Names this reopening in its wake text. */ readonly mark: string;
+  readonly waking?: string;
+  readonly woken?: string;
+};
 type Kept = { readonly lanes: Record<string, Step>; told?: string };
 
 export const readCpuPressure = (): string | undefined => {
@@ -29,6 +34,17 @@ export const systemBootId = async (run: Runner): Promise<string> => {
 
 export const busy = (pressure: string | undefined): boolean =>
   Number(/^some avg10=([\d.]+)/m.exec(pressure ?? "")?.[1] ?? 0) > BUSY_PERCENT;
+
+/** What the lead is told of a run's lines. */
+export const leadNews = (
+  lines: readonly string[],
+): { readonly back: number; readonly trouble: number; readonly text: string } => {
+  const trouble = lines.filter((l) => !/^(LIVE|SKIPPED|WOKEN|REOPENED) /.test(l));
+  const back = lines.filter((l) => /^(WOKEN|REOPENED) /.test(l)).length;
+  const names = trouble.length ? `: ${trouble.map((l) => l.split(" ", 2).join(" ")).join(", ")}` : "";
+  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}. Run dori boot before you go on.`;
+  return { back, trouble: trouble.length, text };
+};
 
 export class Journal {
   private readonly path: string;
@@ -51,12 +67,14 @@ export class Journal {
     this.kept.lanes[key] = step;
     this.save();
   }
-  /** True once for each new text of this boot: a periodic run that finds the same trouble again stays quiet. */
-  firstTold(text: string): boolean {
-    if (this.kept.told === text) return false;
-    this.kept.told = text;
+  /** The trouble the lead was last told: a periodic run that finds the same again stays quiet. */
+  get told(): string | undefined {
+    return this.kept.told;
+  }
+  set told(text: string | undefined) {
+    if (text === undefined) delete this.kept.told;
+    else this.kept.told = text;
     this.save();
-    return true;
   }
   private save(): void {
     mkdirSync(join(this.path, ".."), { recursive: true });
