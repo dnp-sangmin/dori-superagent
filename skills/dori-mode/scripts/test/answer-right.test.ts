@@ -218,11 +218,14 @@ test("a lead that cannot be looked at leaves everything as it was", async () => 
   expect(await old.read(async () => {})).toBe("read");
 });
 
-test("places that cannot be read stop the hand-over while this machine still answers", async () => {
-  writeFileSync(join(root, "old", "slack-threads.json"), "[{");
-  await expect(old.give("next", settled, 0)).rejects.toThrow("cannot read");
-  expect([old.holds(), await old.read(async () => {})]).toEqual([true, "read"]);
-});
+test.each(["slack-threads.json", "inbound-shown.json"])(
+  "a %s that cannot be read stops the hand-over while this machine still answers",
+  async (file) => {
+    writeFileSync(join(root, "old", file), "[{");
+    await expect(old.give("next", settled, 0)).rejects.toThrow("cannot read");
+    expect([old.holds(), await old.read(async () => {})]).toEqual([true, "read"]);
+  },
+);
 
 test("a hand-over that looked by itself is no word of a person", async () => {
   const busy = Promise.withResolvers<boolean>();

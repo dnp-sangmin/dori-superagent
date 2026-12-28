@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { replaceDurably } from "./durable-file.ts";
 import { defaultFlock, type Flock } from "./heavy-lock.ts";
-import { type Handover, readTo, takeOver, threadPlaces } from "./handover.ts";
+import { type Handover, readTo, takeOver } from "./handover.ts";
 import { AnswerRightError } from "./messenger/http.ts";
 import type { Clock } from "./run.ts";
 
@@ -154,13 +154,12 @@ export class AnswerRight {
       throw new AnswerRightError(`the right already went to ${now.to}; only that machine can give it on`);
     if (now.holder !== null && now.holder !== this.machine)
       throw new AnswerRightError("this machine does not hold the right");
-    threadPlaces(this.stateDir); // unreadable places are found while this machine still answers
+    readTo(this.stateDir); // a file that cannot be read is found while this machine still answers
     if (now.holder === this.machine) await this.stopAnswering(now, to, settled, waitMs);
     // Every post that was under way is over once this lock is free.
     return this.locked("write", LOCK_EX, () => ({
       to,
       epoch: this.state().epoch,
-      threads: threadPlaces(this.stateDir),
       ...readTo(this.stateDir),
     }));
   }

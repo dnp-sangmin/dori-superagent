@@ -5,16 +5,13 @@ import { replaceDurably } from "./durable-file.ts";
 import { AnswerRightError } from "./messenger/http.ts";
 import type { LedgerThread } from "./messenger/thread-ledger.ts";
 
-/**
- * What one machine hands the next: the right itself, how far every followed thread was read, when the last whole poll
- * began, and the posts printed in the last day.
- */
+/** What one machine hands the next: the right, how far every followed thread was read, and the posts printed in the last day. */
 export type Handover = {
   readonly to: string;
   readonly epoch: number;
   readonly threads: readonly LedgerThread[];
-  readonly at?: number;
-  readonly shown: readonly string[];
+  /** Channel and time of each post, and when it was printed. */
+  readonly shown: Readonly<Record<string, number>>;
 };
 
 export const threadPlaces = (stateDir: string): LedgerThread[] => {
@@ -34,7 +31,7 @@ const isPlace = (t: unknown): boolean => {
 
 /** Counts up when what is handed over changes. A machine that drops a field it does not know answers posts twice. */
 const FORMAT = 2;
-const KEYS = { file: ["format", "to", "epoch", "read"], read: ["threads", "at", "shown"] } as const;
+const KEYS = { file: ["format", "to", "epoch", "read"], read: ["threads", "shown"] } as const;
 
 /** What was read has a level of its own: the first version, which checks no number, then refuses the file as well. */
 export const handoverText = ({ to, epoch, ...read }: Handover): string =>
@@ -60,21 +57,20 @@ export const readHandover = (path: string): Handover => {
     throw new AnswerRightError(
       `the hand-over ${path} is from another version of Dori (format ${String(format)}, not ${FORMAT}${unknown.length ? `; unknown: ${unknown.join(", ")}` : ""}); nothing changed here. Put the same version on both machines, run the same \`dori right give\` again on the other one, and take the new file`,
     );
-  const { threads, at, shown } = read;
+  const { threads, shown } = read;
   const whole =
     Array.isArray(threads) &&
     threads.every(isPlace) &&
-    (at === undefined || Number.isFinite(at)) &&
-    Array.isArray(shown) &&
-    shown.every((id) => typeof id === "string");
+    typeof shown === "object" &&
+    shown !== null &&
+    Object.values(shown).every(Number.isFinite);
   if (!whole) throw new AnswerRightError(`${path} is not a whole hand-over file: copy it again`);
   return { to, epoch, ...read } as Handover;
 };
 
-const DAY_S = 86_400;
+const DAY_MS = 86_400_000;
 const SHOWN = "inbound-shown.json";
 const HANDED = "inbound-handed.json";
-const LAST = "inbound-last.json";
 const readJson = (path: string): unknown => {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -83,33 +79,25 @@ const readJson = (path: string): unknown => {
     throw new AnswerRightError(`cannot read ${path}: ${e instanceof Error ? e.message : String(e)}`);
   }
 };
-/** An edit is a post of its own: the same ts, printed again. */
-export const postId = (i: {
-  readonly channel: string;
-  readonly ts: string;
-  readonly edited?: string | undefined;
-}): string => `${i.channel}:${i.ts}${i.edited ? `:${i.edited}` : ""}`;
 
-const posts = (stateDir: string, file: string): readonly string[] =>
-  (readJson(join(stateDir, file)) as string[] | undefined) ?? [];
-/** What this machine printed in the last day, and what the ones before it had: it goes along with the right. */
-export const shownPosts = (stateDir: string): readonly string[] => posts(stateDir, SHOWN);
-/** What another machine had printed when it gave the right here. A restart prints its own posts again, never these. */
-export const handedPosts = (stateDir: string): readonly string[] => posts(stateDir, HANDED);
+type Posts = Readonly<Record<string, number>>;
+const posts = (stateDir: string, file: string): Map<string, number> =>
+  new Map(Object.entries((readJson(join(stateDir, file)) as Posts | undefined) ?? {}));
+/** What this machine printed and when, with what the ones before it had: it goes along with the right. */
+export const shownPosts = (stateDir: string): Map<string, number> => posts(stateDir, SHOWN);
+/** What another machine had printed when it gave the right here. */
+export const handedPosts = (stateDir: string): Map<string, number> => posts(stateDir, HANDED);
 
-export const saveShown = (stateDir: string, ids: Iterable<string>, now = Date.now()): void => {
-  const recent = [...new Set(ids)].filter((id) => Number(id.split(":")[1]) >= now / 1000 - DAY_S);
-  replaceDurably(join(stateDir, SHOWN), recent);
-};
+export const saveShown = (stateDir: string, shown: ReadonlyMap<string, number>, now = Date.now()): void =>
+  replaceDurably(join(stateDir, SHOWN), Object.fromEntries([...shown].filter(([, at]) => at >= now - DAY_MS)));
 
-export const readTo = (stateDir: string): Pick<Handover, "at" | "shown"> => {
-  const at = (readJson(join(stateDir, LAST)) as { at?: number } | undefined)?.at;
-  return { ...(typeof at === "number" ? { at } : {}), shown: shownPosts(stateDir) };
-};
+export const readTo = (stateDir: string): Pick<Handover, "shown" | "threads"> => ({
+  threads: threadPlaces(stateDir),
+  shown: Object.fromEntries(shownPosts(stateDir)),
+});
 
-export const takeOver = (stateDir: string, { threads, at, shown }: Handover): void => {
+export const takeOver = (stateDir: string, { threads, shown }: Handover): void => {
   replaceDurably(join(stateDir, "slack-threads.json"), threads);
-  if (at !== undefined) replaceDurably(join(stateDir, LAST), { at });
   replaceDurably(join(stateDir, HANDED), shown);
-  saveShown(stateDir, [...shownPosts(stateDir), ...shown]);
+  saveShown(stateDir, new Map([...shownPosts(stateDir), ...Object.entries(shown)]));
 };

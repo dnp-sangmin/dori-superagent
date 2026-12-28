@@ -3,7 +3,6 @@ import { appendFileSync } from "node:fs";
 import { type Command, die, envSlackToken, every, slackAuth } from "./cli-context.ts";
 import { deliver } from "./cli-memory.ts";
 import { answerRight, watchedRight } from "./cli-right.ts";
-import { handedPosts, postId, saveShown, shownPosts } from "./handover.ts";
 import { Discord, discordPresence } from "./messenger/discord.ts";
 import { fetchHttp, MessengerError, UnsafeMessageError } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
@@ -16,6 +15,7 @@ import { formatTelegramInbound } from "./messenger/telegram-line.ts";
 import { ThreadLedger } from "./messenger/thread-ledger.ts";
 import { realTimers } from "./messenger/typing.ts";
 import { transcribe, TranscriptionError } from "./messenger/voice.ts";
+import { PrintedPosts } from "./printed-posts.ts";
 import { realClock, run } from "./run.ts";
 
 /** Messenger errors are one line, never a stack. */
@@ -174,19 +174,16 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
       die(`--rest-to ${restTo} is not writable: ${e instanceof Error ? e.message : String(e)}`);
     }
   console.log("INBOUND_READY slack");
-  let [handed, shown] = [new Set<string>(), new Set<string>()];
+  const printed = new PrintedPosts(config.stateDir, warn);
   const poll = async (viewOnce: boolean) => {
     let mark = async (): Promise<void> => {};
     const afterPrint = (m: typeof mark): void => {
       mark = m;
     };
     const found = await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint, viewOnce });
-    const items = viewOnce ? found.filter((i) => !i.ts || !handed.has(postId(i))) : found;
+    const items = viewOnce ? printed.fresh(found) : found;
     writeInbound(items, (line) => console.log(line), restTo ? (text) => appendFileSync(restTo, text) : undefined);
-    if (viewOnce && items.length) {
-      for (const i of items) if (i.ts) shown.add(postId(i));
-      saveShown(config.stateDir, shown);
-    }
+    if (viewOnce) printed.add(items);
     await mark();
   };
   const says = {
@@ -199,11 +196,7 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
     const right = await watched.now();
     if (!right) return poll(false);
     const now = await right.read(() => {
-      // Another machine may have read on since this one last did.
-      if (last !== "read") {
-        handed = new Set(handedPosts(config.stateDir));
-        shown = new Set(shownPosts(config.stateDir));
-      }
+      printed.load(right.state().epoch);
       return poll(true);
     });
     if (now !== last) console.log(says[now]);
