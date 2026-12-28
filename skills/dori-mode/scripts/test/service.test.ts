@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "../src/service/install.ts";
 import { launchdAgent } from "../src/service/launchd.ts";
@@ -120,7 +120,7 @@ test("the command renders the table beside its config, for this user only, and n
     expect(readFileSync(join(dir, "w.service"), "utf8")).toContain(`Environment="A=${state.dir}/x"`);
     expect(statSync(join(dir, "w.service")).mode & 0o777).toBe(0o600);
     // The owner a file names is the table itself, however the command was told about it.
-    expect(readFileSync(join(dir, "w.service"), "utf8")).toContain(`from ${file};`);
+    expect(readFileSync(join(dir, "w.service"), "utf8")).toContain(`from ${realpathSync(file)};`);
     expect(await cli("render", "--target", "cron", "--out", dir)).toMatchObject({ code: 1 });
     expect((await cli("instal")).err).toContain("usage: dori service");
     writeFileSync(file, "[{");
