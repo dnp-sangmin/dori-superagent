@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { type Command, die } from "./cli-context.ts";
@@ -28,6 +28,15 @@ const readTable = (): Service[] => {
   return parseServices(value);
 };
 
+/** The machine's zone, not this process's TZ; undefined when the system does not say. */
+const machineZone = (): string | undefined => {
+  try {
+    return /zoneinfo\/(.+)$/.exec(realpathSync("/etc/localtime"))?.[1];
+  } catch {
+    return undefined;
+  }
+};
+
 const thisHost = (): Host => {
   const target: Target | undefined = { darwin: "launchd" as const, linux: "systemd" as const }[
     process.platform as string
@@ -42,6 +51,7 @@ const thisHost = (): Host => {
     dir: target === "launchd" ? join(home, "Library", "LaunchAgents") : units,
     uid,
     user: username,
+    zone: machineZone(),
     run,
     clock: realClock,
   };
@@ -53,7 +63,12 @@ export const service: Command = async ({ key: action, opt, need }) => {
     if (action === "render") {
       const target = need("target");
       if (target !== "launchd" && target !== "systemd") return die("--target must be launchd or systemd");
-      const files = render(readTable(), target, opt("home") ?? homedir());
+      const files = render(
+        readTable(),
+        target,
+        opt("home") ?? homedir(),
+        process.platform === "darwin" ? machineZone() : undefined,
+      );
       writeFiles(need("out"), files);
       print(Object.keys(files).sort());
     } else if (action === "install") print(await install(readTable(), thisHost()));

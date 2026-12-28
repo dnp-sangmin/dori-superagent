@@ -1,4 +1,4 @@
-import { MARK, parseClock, type Service } from "./table.ts";
+import { MARK, parseClock, type Service, ServiceError } from "./table.ts";
 
 type Plist = string | number | boolean | readonly Plist[] | { readonly [key: string]: Plist };
 
@@ -45,12 +45,24 @@ export function launchdAgent(s: Service): Record<string, Plist> {
   };
 }
 
-export const launchdFiles = (s: Service): Record<string, string> => ({
-  [`${s.name}.plist`]: `<?xml version="1.0" encoding="UTF-8"?>
+/** launchd reads times in the machine's zone only, and a converted time would be an hour off half the year. */
+function checkZone(s: Service, zone: string | undefined): void {
+  const wanted = s.env?.["TZ"];
+  if (typeof s.when === "object" && "at" in s.when && wanted !== undefined && zone !== undefined && wanted !== zone)
+    throw new ServiceError(
+      `${s.name}: launchd runs "at" in this machine's zone, ${zone}, not in env.TZ ${wanted}; write the times in ${zone} and leave TZ out`,
+    );
+}
+
+export function launchdFiles(s: Service, zone?: string): Record<string, string> {
+  checkZone(s, zone);
+  return {
+    [`${s.name}.plist`]: `<?xml version="1.0" encoding="UTF-8"?>
 <!-- ${MARK} -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 ${xml(launchdAgent(s))}
 </plist>
 `,
-});
+  };
+}

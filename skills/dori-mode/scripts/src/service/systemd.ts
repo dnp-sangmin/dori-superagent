@@ -41,7 +41,9 @@ export function systemdFiles(s: Service): Record<string, string> {
       `ExecStart=${s.run.map(word).join(" ")}`,
       ...(when === "always" ? ["Restart=always", `RestartSec=${s.restartSec ?? 10}`] : []),
       // A folder that is not empty when the job ends starts it again at once; launchd waits ten seconds.
-      ...(job && "queue" in when ? [`ExecStopPost=/bin/sleep ${s.restartSec ?? 10}`] : []),
+      ...(job && "queue" in when
+        ? [`ExecStopPost=/bin/sleep ${s.restartSec ?? 10}`, `TimeoutStopSec=${(s.restartSec ?? 10) + 60}`]
+        : []),
       // By default one process over the memory limit ends the whole unit, its neighbours included.
       "OOMPolicy=continue",
       ...(s.keepChildren ? ["KillMode=process"] : []),

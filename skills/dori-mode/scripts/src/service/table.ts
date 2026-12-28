@@ -18,7 +18,7 @@ export type Service = {
   /** Where it runs; absent = on both systems. */
   readonly only?: "darwin" | "linux";
   readonly cwd?: string;
-  /** `TZ` here is also the time zone of `at`, whatever the machine's own is. */
+  /** `TZ` here is also the time zone of `at` under systemd; launchd knows only the machine's own. */
   readonly env?: Readonly<Record<string, string>>;
   /** Log files; absent = the system's own log. */
   readonly out?: string;
@@ -52,6 +52,8 @@ export function parseClock(text: string): Clock {
 
 const text = (v: unknown): boolean => typeof v === "string" && v !== "" && !/[\n\r\0]/.test(v);
 const list = (v: unknown): boolean => Array.isArray(v) && v.length > 0 && v.every(text);
+/** Absolute, or in the home: a supervisor has no current directory to start from. */
+const place = (v: unknown): boolean => text(v) && /^(?:~$|~?\/)/.test(v as string);
 const whole = (v: unknown): boolean => Number.isSafeInteger(v) && (v as number) > 0;
 const flag = (v: unknown): boolean => typeof v === "boolean";
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -59,26 +61,29 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const oneOf = (when: Record<string, unknown>): boolean => {
   const [kind, ...more] = Object.keys(when);
   if (more.length > 0) return false;
-  return kind === "every" ? whole(when[kind]) : (kind === "at" || kind === "queue") && list(when[kind]);
+  if (kind === "every") return whole(when[kind]);
+  return (
+    (kind === "at" || kind === "queue") && list(when[kind]) && (kind === "at" || (when[kind] as unknown[]).every(place))
+  );
 };
 
 const FIELDS: Readonly<Record<string, (v: unknown) => boolean>> = {
   // The name becomes a file name and a unit name, so it holds nothing either would read as more than a name.
   name: (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(v),
-  run: (v) => list(v) && /^(?:~?\/)/.test(String((v as string[])[0])),
+  run: (v) => list(v) && place((v as string[])[0]),
   when: (v) => v === "always" || v === "login" || (isRecord(v) && oneOf(v)),
   alsoAtLogin: flag,
   only: (v) => v === "darwin" || v === "linux",
-  cwd: text,
+  cwd: place,
   env: (v) => isRecord(v) && Object.entries(v).every(([k, x]) => /^[A-Za-z_]\w*$/.test(k) && (x === "" || text(x))),
-  out: text,
-  err: text,
+  out: place,
+  err: place,
   restartSec: whole,
   nice: (v) => Number.isSafeInteger(v) && (v as number) >= -20 && (v as number) <= 19,
   lowIo: flag,
   keepChildren: flag,
-  processType: text,
-  session: text,
+  processType: (v) => ["Background", "Standard", "Adaptive", "Interactive"].includes(v as string),
+  session: (v) => ["Aqua", "Background", "LoginWindow", "StandardIO"].includes(v as string),
 };
 
 /** Reads the table. A wrong or misspelt entry stops here with its name: a service left out quietly is found by its absence. */

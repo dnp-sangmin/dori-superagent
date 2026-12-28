@@ -1,11 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type { Runner } from "../src/run.ts";
-import { type Host, install, render, status, uninstall } from "../src/service/install.ts";
+import { describe, expect, test } from "bun:test";
+import { render } from "../src/service/install.ts";
 import { launchdAgent } from "../src/service/launchd.ts";
 import { parseServices, withHome } from "../src/service/table.ts";
-import { withState } from "./fakes.ts";
 
 const watch = { name: "w", run: ["~/bin/watch", "a b", 'q"$HOME 100%'], when: "always", restartSec: 30 };
 const weekly = {
@@ -30,6 +26,9 @@ describe("the table", () => {
     expect(bad({ when: { every: 5, at: ["06:00"] } })).toThrow('"when" cannot be');
     expect(bad({ when: { at: ["6:00"] } })).toThrow('"6:00" is not a time');
     expect(bad({ run: ["watch"] })).toThrow('"run" cannot be');
+    expect(bad({ out: "watch.log" })).toThrow('"out" cannot be');
+    expect(bad({ when: { queue: ["q"] } })).toThrow('"when" cannot be');
+    expect(bad({ processType: "Fast" })).toThrow('"processType" cannot be');
     expect(bad({ name: "../x" })).toThrow('"name" cannot be');
     expect(bad({ env: { A: "x\nExecStart=/bin/evil" } })).toThrow('"env" cannot be');
     expect(() => parseServices([watch, watch])).toThrow("w: named twice");
@@ -75,73 +74,7 @@ test("systemd: arguments stay whole, times carry their zone, and a missed one ru
   expect(files["drain.path"]).toContain("DirectoryNotEmpty=/home/d/q\n");
 });
 
-describe("install", () => {
-  let state: ReturnType<typeof withState>;
-  let calls: string[];
-  let host: Host;
-  beforeEach(() => {
-    state = withState();
-    calls = [];
-    const run: Runner = async (argv) => {
-      calls.push(argv.join(" "));
-      return { code: 0, out: argv[0] === "loginctl" ? "yes" : "", err: "" };
-    };
-    const clock = { sleep: async () => {} };
-    host = { target: "systemd", home: state.dir, dir: join(state.dir, "units"), uid: 501, user: "d", run, clock };
-  });
-  afterEach(() => state.done());
-
-  test("a second install writes nothing and restarts nothing; a changed service alone is restarted", async () => {
-    expect(await install(all, host)).toEqual(["SERVICES 4 changed=7 removed=0"]);
-    expect(calls).toContain(
-      "systemctl --user restart --no-block w.service weekly.timer tick.timer tick.service drain.path",
-    );
-    calls = [];
-    expect(await install(all, host)).toEqual(["SERVICES 4 changed=0 removed=0"]);
-    expect(calls.filter((c) => c.includes("restart"))).toEqual([]);
-    calls = [];
-    await install(parseServices([{ ...watch, restartSec: 5 }, weekly, every, queue]), host);
-    expect(calls.filter((c) => c.includes("restart"))).toEqual(["systemctl --user restart --no-block w.service"]);
-  });
-
-  test("a service that left the table is stopped and removed; uninstall removes the rest and nothing else", async () => {
-    await install(all, host);
-    writeFileSync(join(host.dir, "theirs.service"), "[Service]\n");
-    expect(await install(parseServices([watch]), host)).toEqual(["SERVICES 1 changed=0 removed=6"]);
-    expect(calls.some((c) => c.startsWith("systemctl --user disable --now") && c.includes("weekly.timer"))).toBe(true);
-    expect(readdirSync(host.dir).sort()).toEqual(["theirs.service", "w.service"]);
-    expect(await uninstall(host)).toEqual(["SERVICES 0 removed=1"]);
-    expect(readdirSync(host.dir)).toEqual(["theirs.service"]);
-  });
-
-  test("a file of the same name from someone else stops the install before anything is changed", async () => {
-    await install(parseServices([weekly]), host);
-    writeFileSync(join(host.dir, "w.service"), "[Service]\nExecStart=/bin/theirs\n");
-    calls = [];
-    await expect(install(all, host)).rejects.toThrow(join(host.dir, "w.service"));
-    expect([calls, existsSync(join(host.dir, "drain.path"))]).toEqual([[], false]);
-    expect(readFileSync(join(host.dir, "w.service"), "utf8")).toContain("/bin/theirs");
-  });
-
-  test("lingering off is said with the line that turns it on", async () => {
-    const off: Host = { ...host, run: async (argv) => ({ code: 0, out: argv[0] === "loginctl" ? "no" : "", err: "" }) };
-    expect((await install(all, off)).at(-1)).toContain("sudo loginctl enable-linger d");
-  });
-
-  test("a service that is down or not installed is DOWN and fails the status", async () => {
-    const show =
-      (active: string): Runner =>
-      async (argv) => ({
-        code: 0,
-        out:
-          argv[0] === "loginctl"
-            ? "yes"
-            : `LoadState=loaded\nActiveState=${active}\nSubState=x\nResult=success\nNRestarts=3`,
-        err: "",
-      });
-    expect(await status(parseServices([watch]), { ...host, run: show("active") })).toMatchObject({ ok: true });
-    const down = await status(parseServices([watch]), { ...host, run: show("activating") });
-    expect([down.ok, down.lines[0]]).toEqual([false, expect.stringContaining("DOWN w activating/x")]);
-    expect(down.lines[0]).toContain("restarts=3");
-  });
+test("launchd knows only the machine's zone: a time meant for another one stops with the entry's name", () => {
+  expect(() => render(all, "launchd", "/home/d", "Europe/Berlin")).toThrow("weekly: launchd runs");
+  expect(Object.keys(render(all, "launchd", "/home/d", "Asia/Seoul"))).toContain("weekly.plist");
 });

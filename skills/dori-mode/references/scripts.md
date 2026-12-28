@@ -93,12 +93,12 @@ Runs the services of `services.json` (beside `config.json`; `services.example.js
 | `"always"` | kept alive; started again `restartSec` (10) seconds after it ends |
 | `"login"` | once at login, or at boot on Linux with lingering on |
 | `{"every": 300}` | every 300 seconds |
-| `{"at": ["06:00", "Mon 05:10"]}` | at these times, in the zone of `env.TZ`; systemd runs a missed one at the next boot, launchd after a sleep |
+| `{"at": ["06:00", "Mon 05:10"]}` | at these times, in the machine's zone; under systemd in the zone of `env.TZ` when it is set, which launchd cannot do and refuses. systemd runs a missed one at the next boot, launchd after a sleep |
 | `{"queue": ["~/jobs/queue"]}` | when the folder is not empty; the job empties it |
 
-Optional: `alsoAtLogin` (a job that also runs once at login), `only` (`"darwin"` or `"linux"`), `cwd`, `env`, `out` and `err` (log files; without them the system's log), `nice`, `lowIo`, `keepChildren` (what it started outlives it), and for launchd `processType` and `session`. `~` is the home of the machine. An unknown setting or a wrong value stops with the entry's name.
+Optional: `alsoAtLogin` (a job that also runs once at login), `only` (`"darwin"` or `"linux"`), `cwd`, `env`, `out` and `err` (log files; without them the system's log), `nice`, `lowIo`, `keepChildren` (what it started outlives it), and for launchd `processType` and `session`. `~` is the home of the machine. A supervisor starts a program with almost no environment: give `dori` an `env.PATH` that finds `bun`, the runtime and the agent, as the example does. An unknown setting or a wrong value stops with the entry's name.
 
-`install` makes the machine match the table: it writes what changed, restarts only that, and stops and removes what left the table. Running it again changes nothing. It touches only files it wrote itself; a file of the same name from someone else stops it before any change. On Linux it says when lingering is off, since services then end at logout. `status` prints `UP` or `DOWN` for each entry with its last exit and restart count, and `LEFT` for a file whose entry is gone; it exits 1 unless all are up. `render` only writes the files.
+`install` makes the machine match the table: it writes what changed, restarts only that, and stops and removes what left the table. Running it again changes nothing. It touches only files it wrote itself; a file of the same name from someone else stops it before any change. On Linux it says when lingering is off, since services then end at logout. An install that failed part way is finished by the next one. `status` prints `UP` or `DOWN` for each entry with its last exit and restart count, and `LEFT` for a file whose entry is gone; it exits 1 unless all are up. `render` only writes the files.
 
 ### `dori boot`
 Run by the lead after a restart or a compaction, before it trusts what it remembers. It is read-only: it writes no registry record, relaunches nothing and stops no watch. It prints:

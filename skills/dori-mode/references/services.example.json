@@ -1,28 +1,37 @@
 [
   {
     "name": "dori.watch",
-    "run": ["~/.local/bin/dori", "watch"],
+    "run": ["~/.bun/bin/dori", "watch"],
     "when": "always",
     "restartSec": 10,
     "out": "~/.dori/state/watch.log",
-    "err": "~/.dori/state/watch.log"
+    "err": "~/.dori/state/watch.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
   },
   {
     "name": "dori.boot-check",
-    "run": ["~/.local/bin/dori", "boot"],
-    "when": "login"
+    "run": ["~/.bun/bin/dori", "boot"],
+    "when": "login",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
   },
   {
     "name": "dori.weekly",
     "run": ["/bin/bash", "~/.dori/jobs/weekly.sh"],
-    "when": { "at": ["Mon 06:00"] },
+    "when": {
+      "at": ["Mon 06:00"]
+    },
     "cwd": "~/.dori/jobs",
-    "env": { "TZ": "Asia/Seoul" },
     "nice": 10
   },
   {
     "name": "dori.queue",
     "run": ["/bin/bash", "~/.dori/jobs/drain.sh"],
-    "when": { "queue": ["~/.dori/jobs/queue"] }
+    "when": {
+      "queue": ["~/.dori/jobs/queue"]
+    }
   }
 ]
