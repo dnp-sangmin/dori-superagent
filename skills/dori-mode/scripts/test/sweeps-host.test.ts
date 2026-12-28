@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireSlot, releaseSlot } from "../src/heavy-slot.ts";
-import { guardTick, sampleHost, sampleLoadMemory } from "../src/host-guard.ts";
+import { alertReasons, guardTick, sampleHost, sampleLoadMemory, writtenPaths } from "../src/host-guard.ts";
+import { canLaunch } from "../src/routing.ts";
 import type { Runner } from "../src/run.ts";
 import { fakeClock, withState } from "./fakes.ts";
 
@@ -42,6 +43,29 @@ test("the host guard alerts on low disk, clears when it recovers, and flips comp
   const recovered = guardTick({ ...healthy, load1: 120 }, t, st);
   expect(recovered[0]).toStartWith("HOST_GUARD CLEAR");
   expect(recovered.slice(1)).toEqual(["HOST_GUARD COMPUTE_BUSY load 120"]);
+});
+
+test("a full volume that holds the lanes' state stops a launch and is named, though / has room", async () => {
+  const freeGb: Record<string, number> = { "/": 300, [state.dir]: 3 };
+  const run: Runner = async (argv) =>
+    argv[0] === "df"
+      ? {
+          code: 0,
+          out: `Filesystem 1K-blocks Used Available\n/dev/x 1 1 ${(freeGb[argv[2] ?? ""] ?? 0) * 1024 ** 2} 1% /`,
+          err: "",
+        }
+      : { code: 127, out: "", err: "" };
+  const t = { loadAlert: 150, loadOk: 80, memFreeMinPct: 20, diskFreeMinGb: 50, panesMax: 0 };
+  // The state folder is not made yet: its volume is that of the nearest folder above it.
+  const stateDir = join(state.dir, "not", "yet");
+  const paths = writtenPaths({ stateDir, sessionsDir: "/", defaultCwd: "/" });
+  const full = await sampleHost(run, paths);
+  expect(canLaunch(full, t).reasons).toEqual([`disk free 3 GB in ${stateDir} < 50 GB`]);
+  expect(alertReasons(full, t)).toEqual([...canLaunch(full, t).reasons]);
+  // Volumes that share their space, as on macOS, read as today: no folder is named.
+  freeGb["/"] = 12;
+  freeGb[state.dir] = 11.9;
+  expect(canLaunch(await sampleHost(run, paths), t).reasons).toEqual(["disk free 12 GB < 50 GB"]);
 });
 
 test("on Linux the host guard reports 0% free when MemAvailable is 0", async () => {
