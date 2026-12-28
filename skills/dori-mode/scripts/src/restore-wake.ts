@@ -46,7 +46,7 @@ export const wakeText = async (
   const lead = (await leadIsThere(deps, rts))
     ? ""
     : " The lead's terminal id in your brief is not valid any more and may be another lane's: send nothing to it, and report with dori report only, until the lead gives you a new id.";
-  const text = `[LEAD] (${mark}) This machine or your terminal went down, and your session was reopened in ${ref.id}. Whatever you had running has ended: look at your monitors and background jobs, start again the ones you still need, then go on from your last step. Files in the temp folder may be gone.${lead}`;
+  const text = `[LEAD] (${mark}) This machine or your terminal went down, and your session was reopened in ${ref.id}. Your monitors and background jobs ended with it, but a shell of one may still run: look for it before you start one again, start the ones you still need, then go on from your last step. Files in the temp folder may be gone.${lead}`;
   const { objection } = lane;
   if (statusOf(lane) !== "not-done" || !objection) return text;
   // The objection was written down, but with the terminal gone it reached nobody: the lane still thinks it is done.
