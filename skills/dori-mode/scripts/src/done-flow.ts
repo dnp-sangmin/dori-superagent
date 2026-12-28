@@ -53,15 +53,17 @@ export const objectDone = async (deps: FlowDeps, lane: Lane, reasons: readonly s
   const at = iso(deps.clock);
   await deps.registry.write(withStatus(lane, "not-done", reasons.join("; "), at, { objection: { at, reasons } }));
   const ref = sessionOf(lane);
-  // In another's terminal it would be read as that lane's; dori restore tells it with the wake text.
-  if (ref && !(await takenBy(deps, ref, lane)))
+  // In another's terminal it would be read as that lane's.
+  const taken = ref && (await takenBy(deps, ref, lane));
+  if (ref && !taken)
     await sendVerified(
       runtimesOf(deps),
       deps.clock,
       ref,
       `[LEAD] not done: ${reasons.join("; ")}; keep working, claim again when fixed`,
     );
-  return `LANE_NOT_DONE ${lane.key} ${reasons.join("; ")}`;
+  const undelivered = taken ? `; not delivered: pane ${ref.id} ${taken}, dori restore tells the lane` : "";
+  return `LANE_NOT_DONE ${lane.key} ${reasons.join("; ")}${undelivered}`;
 };
 
 export const discoverWorktrees = async (

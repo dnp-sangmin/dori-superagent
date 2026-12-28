@@ -169,13 +169,28 @@ test("trouble that went away and came back is told to the lead again", async () 
   expect(after).toEqual([1, 1, 1, 2]);
 });
 
-test("the lead on hc hears which lanes may still have an old id of its terminal", async () => {
-  w.world.terminals["t90"] = hcTerm({ labels: { "dori.role": "lead" } });
-  await w.register(lane(1), lane(2));
+test("lanes without the lead's id are named to the lead with the id it has when it hears of them", async () => {
+  await w.register(lane(1), lane(2), lane(3, { status: "paused" }));
   new Reports(w.state.dir).report("lane-1", "question", "A or B?", 0);
   const d = w.deps();
-  await restoreLanes({ ...d, config: { ...d.config, leadPane: "t90" } });
-  const news = hcSent(w.world).find((text) => text.startsWith("[DORI]"));
-  expect(news).toContain("waiting: lane-1. Those lanes may still have an old terminal id of yours");
-  expect(news).toContain("tell them it is t90.");
+  const withLead = (leadPane: string) => ({ ...d, config: { ...d.config, leadPane } });
+  const first = await restoreLanes(withLead("t1")); // before the lead is up: a lane has its old id
+  expect(first.lines.at(-1)).toStartWith("LEAD_NOT_TOLD hc:t1 is lane ");
+  expect(w.wakes()[0]).toContain("send nothing to it");
+  w.world.terminals["t90"] = hcTerm({ labels: { "dori.role": "lead" } });
+  await restoreLanes(withLead("t90"));
+  await restoreLanes(withLead("t90"));
+  const news = hcSent(w.world).filter((text) => text.startsWith("[DORI]"));
+  expect(news).toHaveLength(1);
+  expect(news[0]).toEndWith("tell them it is t90 now: lane-1, lane-2, lane-3.");
+});
+
+test("a lead is not taken for a lane whose record still has that id from before the restart", async () => {
+  w.world.terminals["t75"] = hcTerm({ labels: { "dori.role": "lead" } });
+  await w.register(...[1, 2, 3, 4, 5].map((n) => lane(n)));
+  const d = w.deps();
+  const r = await restoreLanes({ ...d, config: { ...d.config, leadPane: "t75" } });
+  expect(r.exitCode).toBe(0);
+  expect(w.wakes()).toHaveLength(5);
+  expect(w.wakes().every((text) => text.includes("The lead's terminal is t75 now"))).toBe(true);
 });

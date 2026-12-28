@@ -15,7 +15,7 @@ type Step = {
   readonly waking?: string;
   readonly woken?: string;
 };
-type Kept = { readonly lanes: Record<string, Step>; told?: string; owed?: string };
+type Kept = { readonly lanes: Record<string, Step>; told?: string; owed?: string; idless?: string[] };
 
 export const readCpuPressure = (): string | undefined => {
   try {
@@ -73,6 +73,15 @@ export class Journal {
   }
   set owed(text: string | undefined) {
     this.keep("owed", text);
+  }
+  /** Lanes that may have an old terminal id of the lead, until the lead has heard to tell them the one of today. */
+  get idless(): readonly string[] {
+    return this.kept.idless ?? [];
+  }
+  set idless(keys: readonly string[]) {
+    if (keys.join() === this.idless.join()) return;
+    this.kept.idless = [...keys];
+    this.save();
   }
   private keep(name: "told" | "owed", text: string | undefined): void {
     if (this.kept[name] === text) return;

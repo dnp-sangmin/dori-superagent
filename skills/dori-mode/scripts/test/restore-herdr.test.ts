@@ -166,3 +166,11 @@ test("a bare omo that is in a short turn when its pane is to be closed is waited
   expect(r).toEqual({ exitCode: 0, lines: ["WOKEN lane-1 herdr:w1:p51"] });
   expect(done(w, "close")).toEqual(["w1:p1"]);
 });
+
+test("an old record of the lead itself does not keep the lead from hearing", async () => {
+  await w.register(inPane(1, "w1:p1"), { ...inPane(2, "w1:p9"), key: "lead" });
+  const d = herdr(w, [{ id: "w1:p1" }, { id: "w1:p9", cmd: "/x/omo --model m", status: "idle" }]);
+  const r = await restoreLanes({ ...d, config: { ...d.config, leadPane: "w1:p9" } });
+  expect(r.lines.filter((line) => line.startsWith("LEAD_NOT_TOLD"))).toEqual([]);
+  expect(done(w, "prompt").some((call) => call.includes("w1:p9 [DORI]"))).toBe(true);
+});

@@ -106,7 +106,9 @@ test("a lane closed while its id is being looked at stays closed", async () => {
 test("an objection is not typed into a terminal that is another lane's by now", async () => {
   w.world.terminals["t71"] = hcTerm({ labels: { "dori.lane": "lane-9" } });
   await w.register(lane(1, { status: "done-claimed" }));
-  await objectDone(w.deps(), lane(1, { status: "done-claimed" }), ["no PR"]);
+  expect(await objectDone(w.deps(), lane(1, { status: "done-claimed" }), ["no PR"])).toBe(
+    "LANE_NOT_DONE lane-1 no PR; not delivered: pane t71 is lane lane-9 now, dori restore tells the lane",
+  );
   expect(hcSent(w.world)).toEqual([]);
   expect((await w.deps().registry.read("lane-1"))?.objection?.reasons).toEqual(["no PR"]);
 });
