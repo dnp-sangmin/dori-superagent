@@ -89,28 +89,21 @@ export class ThreadLedger {
     });
   }
 
-  /** The place of a thread whose unread replies the threads view has just shown, all of them. */
-  async keepPlace(channel: string, rootTs: string, ts: string): Promise<void> {
-    await this.exclusively(async () => {
-      const k = this.key(channel, rootTs);
-      const kept = this.threads.get(k);
-      if (kept && !kept.unread) return;
-      // Only up to what was shown, also when our post is later: a reply may have come between the view and the post.
-      this.threads.set(k, { channel, rootTs, seenTs: ts, ...(kept ? {} : { viewed: true }) });
-      await this.save();
-    });
-  }
-
-  async markSeen(channel: string, rootTs: string, ts: string): Promise<void> {
-    const further = (): LedgerThread | undefined => {
-      const prev = this.threads.get(this.key(channel, rootTs));
-      if (!prev || !tsAfter(ts, prev.seenTs)) return undefined;
-      return { channel, rootTs, seenTs: ts, ...(prev.viewed ? { viewed: true } : {}) };
+  /**
+   * The place of a thread moves only to a reply that was shown, never to a post of our own: a reply may have come just
+   * before that post. With `keep`, a thread that is not followed gets a place too.
+   */
+  async showed(channel: string, rootTs: string, ts: string, keep = false): Promise<void> {
+    const moved = (): LedgerThread | undefined => {
+      const kept = this.threads.get(this.key(channel, rootTs));
+      if (!kept) return keep ? { channel, rootTs, seenTs: ts, viewed: true } : undefined;
+      if (!kept.unread && !tsAfter(ts, kept.seenTs)) return undefined;
+      return { channel, rootTs, seenTs: ts, ...(kept.viewed ? { viewed: true } : {}) };
     };
     await this.load();
-    if (!further()) return;
+    if (!moved()) return;
     await this.exclusively(async () => {
-      const next = further();
+      const next = moved();
       if (!next) return;
       this.threads.set(this.key(channel, rootTs), next);
       await this.save();

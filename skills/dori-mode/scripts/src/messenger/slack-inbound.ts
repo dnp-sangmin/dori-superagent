@@ -204,10 +204,7 @@ export const pollSlackInbound = async (
   }
   const mark = async (): Promise<void> => {
     try {
-      for (const t of read.values()) {
-        if (opts.viewOnce) await ledger.keepPlace(t.channel, t.rootTs, t.seenTs);
-        await ledger.markSeen(t.channel, t.rootTs, t.seenTs);
-      }
+      for (const t of read.values()) await ledger.showed(t.channel, t.rootTs, t.seenTs, opts.viewOnce);
       for (const t of gone) await ledger.forget(t.channel, t.rootTs);
     } catch (e) {
       opts.warn?.(

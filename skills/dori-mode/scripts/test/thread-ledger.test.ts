@@ -31,7 +31,7 @@ test("a thread this ledger read further is not rewound by a file that lags behin
   const file = fileOf("lagging-file");
   const watch = new ThreadLedger(file);
   await watch.record("C1", "1000.000100", "1000.000100");
-  await watch.markSeen("C1", "1000.000100", "1500.000100");
+  await watch.showed("C1", "1000.000100", "1500.000100");
   // A sender that loaded the file before the watch read the thread saves what it loaded.
   writeFileSync(file, JSON.stringify([{ channel: "C1", rootTs: "1000.000100", seenTs: "1000.000100" }]));
   expect(await watch.list()).toEqual([{ channel: "C1", rootTs: "1000.000100", seenTs: "1500.000100" }]);
