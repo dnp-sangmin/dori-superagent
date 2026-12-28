@@ -22,9 +22,11 @@ export async function turnOver(
   sleep: (ms: number) => Promise<void>,
 ): Promise<void> {
   for (let i = 0; ; i++) {
-    const { status } = await rt.probe(ref);
-    if (CLOSABLE.has(status)) return;
-    if (i >= TRIES) throw new Error(`the omo herdr reopened in ${formatRef(ref)} is ${status}`);
+    const { status, shellInFront } = await rt.probe(ref);
+    // A stopped omo reads idle behind the shell someone works in.
+    if (CLOSABLE.has(status) && !shellInFront) return;
+    if (i >= TRIES)
+      throw new Error(`the omo herdr reopened in ${formatRef(ref)} is ${shellInFront ? "behind a shell" : status}`);
     await sleep(POLL_MS);
   }
 }

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 
 import { turnOver } from "../../../../src/runtime/herdr/reopened.ts";
-import { sessionProcesses, type Snapshot, stopLeftovers } from "../../../../src/runtime/processes.ts";
+import { descendants, type Proc, stopLeftovers } from "../../../../src/runtime/processes.ts";
 import { formatRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
 import { configPath, fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
@@ -16,6 +16,8 @@ import { laneLaunchEnv } from "./slack-token.ts";
 const POLL_MS = 2_000;
 const TRIES = 15;
 
+export const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 /** The lane as it is now: a batch can come minutes after the plan, and a close or a pause in between holds. */
 const current = async ({ registry }: FlowDeps, { lane, ref }: Found): Promise<Lane> => {
   const now = await registry.read(lane.key);
@@ -28,19 +30,19 @@ const current = async ({ registry }: FlowDeps, { lane, ref }: Found): Promise<La
 
 /**
  * Closes the lane's old pane when the bare omo in it holds the lane's session: two agents would write one conversation.
- * Gives back what ran in it.
+ * Gives back that omo and what it started.
  * Nothing else is closed. A pane id proves nothing by itself: herdr counts from the start again once its session file is
  * lost, so the old id can be a person's shell by now, or a pane this very run made.
  */
-const clearOld = async (deps: FlowDeps, found: Found): Promise<Snapshot | undefined> => {
+const clearOld = async (deps: FlowDeps, found: Found): Promise<Proc[]> => {
   const { lane, session, ref } = found;
   const { run, config, registry } = deps;
   const rts = runtimesOf(deps);
-  if ((await rts.for(ref).probe(ref)).status === "gone") return undefined;
+  if ((await rts.for(ref).probe(ref)).status === "gone") return [];
   const table = await processes(run);
   const cwd = lane.cwd ?? config.defaultCwd;
   const hit = await resolveSession(ref, cwd, table, { run, rts, sessionsDir: config.sessionsDir });
-  if (hit.id !== session) return undefined;
+  if (hit.id !== session) return [];
   const place = formatRef(ref);
   if (!isBare(ref, table, hit.pid)) throw new Error(`its session runs in ${place} by now`);
   const claimed = (await registry.scan()).lanes.some(
@@ -49,12 +51,16 @@ const clearOld = async (deps: FlowDeps, found: Found): Promise<Snapshot | undefi
   if (ref.id === config.leadPane || claimed)
     throw new Error(`its session runs in ${place}, which is also the lead's or another lane's`);
   await turnOver(rts.for(ref), ref, (ms) => deps.clock.sleep(ms));
-  const other = runningAs(await processes(run), lane, session, hit.pid);
-  if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${place}`);
   await current(deps, found); // a close or a pause that came during the wait holds
-  const running = await sessionProcesses(rts.for(ref), run, ref);
+  const now = await processes(run);
+  const still = await resolveSession(ref, cwd, now, { run, rts, sessionsDir: config.sessionsDir });
+  if (still.pid === undefined || still.pid !== hit.pid || still.id !== session || !isBare(ref, now, still.pid))
+    throw new Error(`something else runs in ${place} by now`);
+  const other = runningAs(now, lane, session, still.pid);
+  if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${place}`);
+  const ran = [...now.filter((p) => p.pid === still.pid), ...descendants(now, still.pid)];
   await rts.for(ref).close(ref);
-  return running;
+  return ran;
 };
 
 /** Waits until no process holds the session: an omo whose pane was just closed takes a moment to end. */
@@ -83,10 +89,13 @@ export const openLane = async (
   const ref = await runtime.create(config.laneWorkspace ? { ...spec, group: config.laneWorkspace } : spec);
   try {
     const ran = await clearOld(deps, found);
-    await untilFree(deps, found);
+    await untilFree(deps, found).catch((e: unknown) => {
+      const pids = ran.slice(1).map((p) => p.pid);
+      throw new Error(`${reasonOf(e)}${pids.length ? `; what it started was not stopped: ${pids.join(" ")}` : ""}`);
+    });
     // What the bare omo watched outlives it, and the lane's own omo starts its monitors again. Not before that one has
     // ended: it would take them for finished.
-    const stopped = ran === undefined ? "" : `; ${await stopLeftovers(deps.run, ran)}`;
+    const stopped = ran.length > 0 ? `; ${await stopLeftovers(deps.run, ran)}` : "";
     const { tab: _tab, ...latest } = await current(deps, found);
     const note = `reopened in ${formatRef(ref)}${stopped}`;
     await registry.write({
@@ -110,6 +119,23 @@ export const openLane = async (
       () => "",
       () => `; the pane made for it, ${formatRef(ref)}, could not be closed`,
     );
-    throw new Error(`${e instanceof Error ? e.message : String(e)}${kept}`, { cause: e });
+    throw new Error(`${reasonOf(e)}${kept}`, { cause: e });
   }
+};
+
+/** Says so when another process holds the session too, as when herdr put the old pane's agent back after all. */
+export const openTwice = async (
+  deps: FlowDeps,
+  { lane, session }: Found,
+  ref: SessionRef,
+): Promise<string | undefined> => {
+  const { run, config } = deps;
+  const table = await processes(run);
+  const own = await resolveSession(ref, lane.cwd ?? config.defaultCwd, table, {
+    run,
+    rts: runtimesOf(deps),
+    sessionsDir: config.sessionsDir,
+  });
+  const other = own.pid === undefined ? undefined : runningAs(table, lane, session, own.pid);
+  return other && `its session is open as pid ${other.pid} too, not only in ${formatRef(ref)}`;
 };

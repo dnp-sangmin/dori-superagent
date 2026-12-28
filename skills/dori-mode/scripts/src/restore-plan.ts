@@ -48,7 +48,7 @@ export type RestoreOptions = { readonly dryRun?: boolean; readonly paused?: bool
 /** What is in a lane's terminal: `bare` is the omo herdr reopened there, `passing` a doubt that may be over in a moment. */
 type Seen =
   | "none"
-  | { readonly live: string | undefined }
+  | { readonly live: string | undefined; readonly pid: number | undefined }
   | { readonly bare: number | undefined }
   | { readonly doubt: string; readonly passing?: boolean };
 
@@ -72,7 +72,7 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
    */
   const sessionFor = (lane: Lane): string | undefined => {
     const recorded = recordedId(lane);
-    const shared = lanes.some((l) => l.key !== lane.key && statusOf(l) !== "closed" && recordedId(l) === recorded);
+    const shared = lanes.some((l) => l.key !== lane.key && recordedId(l) === recorded);
     const proved = lane.sessionVia === "argv" || lane.sessionVia === "child-env";
     if (recorded && ((proved && !shared) || sessionNamesLane(config.sessionsDir, cwdOf(lane), recorded, lane.key)))
       return recorded;
@@ -89,7 +89,9 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
       if (hit.id !== session)
         return { doubt: "an omo herdr reopened runs there, in a session that is not surely the lane's" };
       // By the probe, which looks at the screen: herdr calls an omo with live monitors `working` between turns too.
-      const doing = status === undefined ? "not made out" : (await rts.for(ref).probe(ref)).status;
+      const seen = await rts.for(ref).probe(ref);
+      // A stopped omo reads idle behind the shell someone works in.
+      const doing = status === undefined ? "not made out" : seen.shellInFront ? "behind a shell" : seen.status;
       return CLOSABLE.has(doing)
         ? { bare: hit.pid }
         : { doubt: `runs without its flags and is ${doing}`, passing: true };
@@ -102,11 +104,12 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
       if (seen.shellInFront) shown = false;
     }
     const cmd = table.find((p) => p.pid === hit.pid)?.cmd ?? "";
-    const own = hit.id !== "" && (hit.id === session || hit.id === recordedId(lane));
+    // The record of a launched lane can hold what sync read from its old pane id, another lane's by then.
+    const own = hit.id !== "" && (hit.id === session || (lane.model === undefined && hit.id === recordedId(lane)));
     if (shown)
       return own || names(cmd, lane, session)
-        ? { live: status }
-        : { doubt: "an agent that is not this lane's runs there" };
+        ? { live: status, pid: hit.pid }
+        : { doubt: "an agent that is not this lane's runs there", passing: true };
     return own ? { doubt: `runs as pid ${hit.pid}, but its terminal shows no agent`, passing: true } : "none";
   };
 
@@ -129,10 +132,12 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
     const session = sessionFor(lane);
     const found = await lookIn(ref, lane, session);
     // One that waits at a prompt is up, but does not go on by itself.
-    if (typeof found === "object" && "live" in found)
-      return void lines.push(
-        `LIVE ${lane.key} ${formatRef(ref)}${found.live === "blocked" || found.live === "error" ? ` ${found.live}` : ""}`,
-      );
+    if (typeof found === "object" && "live" in found) {
+      const too = runningAs(table, lane, session, found.pid);
+      if (too) return left(`its session is open as pid ${too.pid} too, not only in ${formatRef(ref)}`);
+      const waiting = found.live === "blocked" || found.live === "error" ? ` ${found.live}` : "";
+      return void lines.push(`LIVE ${lane.key} ${formatRef(ref)}${waiting}`);
+    }
     if (typeof found === "object" && "doubt" in found) {
       unsettled ||= found.passing === true;
       return left(`${formatRef(ref)}: ${found.doubt}`);

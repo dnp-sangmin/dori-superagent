@@ -4,7 +4,7 @@ export type Proc = { readonly pid: number; readonly ppid: number; readonly cmd: 
 type Run = (argv: readonly string[]) => Promise<{ readonly code: number; readonly out: string; readonly err: string }>;
 
 /** Every process, for what a closed pane leaves behind: that can run as another user. */
-export const ALL_PS_ARGV = ["ps", "-A", "-o", "pid=,ppid=,command="] as const;
+export const ALL_PS_ARGV = ["ps", "-A", "-ww", "-o", "pid=,ppid=,command="] as const;
 
 export const parseProcs = (out: string): Proc[] =>
   out.split("\n").flatMap((line) => {
@@ -25,9 +25,9 @@ export const descendants = (table: readonly Proc[], root: number): Proc[] => {
 };
 
 /** A string is why the table could not be read. */
-export type Snapshot = readonly Proc[] | string;
+type Snapshot = readonly Proc[] | string;
 
-const readTable = async (run: Run): Promise<Snapshot> => {
+export const readTable = async (run: Run): Promise<Snapshot> => {
   const r = await run(ALL_PS_ARGV);
   return r.code === 0 ? parseProcs(r.out) : r.err || `ps exited ${r.code}`;
 };

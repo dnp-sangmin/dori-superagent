@@ -66,6 +66,7 @@ type HerdrPane = {
   status?: string;
   /** Named as an agent by herdr, with no process. */ remembered?: boolean;
   /** A program that is no agent runs in front. */ program?: string;
+  /** The agent is stopped, with the shell in front of it. */ stopped?: boolean;
   screen?: string;
 };
 /** herdr after its server restarted: the same pane ids, and in them what herdr itself put there. `ids`: those of new panes. */
@@ -115,11 +116,12 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], how: { slow?: boolean
     if (verb === "close") panes.splice(panes.indexOf(pane), 1);
     if (verb === "run") pane.cmd = argv[4] ?? "";
     if (verb === "prompt") pane.status = "working";
-    const front = pane.cmd
-      ? { name: how.slow ? "env" : "omo", argv: [how.slow ? "env" : "omo"], pid: pid(pane.id) + 500 }
-      : pane.program
-        ? { name: pane.program, argv: [pane.program], pid: pid(pane.id) + 500 }
-        : { name: "zsh", argv: ["-zsh"], pid: pid(pane.id) };
+    const front =
+      pane.cmd && !pane.stopped
+        ? { name: how.slow ? "env" : "omo", argv: [how.slow ? "env" : "omo"], pid: pid(pane.id) + 500 }
+        : pane.program
+          ? { name: pane.program, argv: [pane.program], pid: pid(pane.id) + 500 }
+          : { name: "zsh", argv: ["-zsh"], pid: pid(pane.id) };
     if (verb === "process-info")
       return ok({
         process_info: {

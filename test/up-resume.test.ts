@@ -145,13 +145,24 @@ describe("dori up --resume", () => {
       const said = (stdout: string) => ({ code: 0, stdout, stderr: "" });
       if (cmd === "kill") kills.push(`${argv.join(" ")} pane=${w.panes.has("w1:p2")}`);
       if (cmd === "kill") return said("");
-      if (cmd === "ps" && argv[0] === "eww") return said("-zsh HERDR_PANE_ID=w1:p2");
-      if (cmd !== "ps" || argv[1] !== "-o") return await d.exec(cmd, argv, options);
+      if (cmd !== "ps" || !argv.includes("pid=,ppid=,command=")) return await d.exec(cmd, argv, options);
       const watch = "1601 101 tail -n 0 -F /tmp/build.log\n1602 1 tail -n 0 -F /tmp/other.log";
-      return said(w.panes.has("w1:p2") ? `100 1 -zsh\n101 100 omo\n${watch}` : watch);
+      return said(w.panes.has("w1:p2") ? `100 1 -zsh\n101 100 ${w.commands.split("\n")[0]}\n${watch}` : watch);
     };
     await upResume({ ...d, exec }, undefined, { sleep: async () => {}, isDirectory: () => true });
     expect(kills).toEqual(["-TERM 1601 pane=false"]);
+  });
+
+  test("a pane whose omo was replaced while its turn was waited for is not closed", async () => {
+    const { w, d, setStatus } = await herdrRestarted();
+    setStatus("working");
+    const sleep = async () => {
+      Object.assign(w.panes.get("w1:p2") ?? {}, { foreground: [{ name: "omo", argv: ["omo", "--model", "m2"] }] });
+      setStatus("idle");
+    };
+    const [lead] = await upResume(d, undefined, { sleep, isDirectory: () => true });
+    expect(lead).toMatchObject({ did: "failed", why: "something else runs in its terminal by now" });
+    expect(w.panes.has("w1:p2")).toBe(true);
   });
 
   test("a pane with another session, or whose session runs elsewhere too, is left as it is", async () => {

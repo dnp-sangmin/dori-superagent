@@ -6,10 +6,10 @@ import { drainForward, moveInbox } from "./migrate-inbox.ts";
 import { refFromText, refText } from "./refs.ts";
 import { interactiveShellInFront } from "./runtime/foreground.ts";
 import { groupId } from "./runtime/group.ts";
-import { reopenedSession, turnOver } from "./runtime/herdr/reopened.ts";
-import { sessionProcesses, stopLeftovers } from "./runtime/processes.ts";
+import { reopenedSession } from "./runtime/herdr/reopened.ts";
 import { openSession, type Probe, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
+import { endReopened, holders } from "./up-replace.ts";
 import { WENT_DOWN } from "./went-down.ts";
 
 const RUNTIME_WAIT_S = 60;
@@ -72,13 +72,6 @@ async function heldBy(rt: SessionRuntime, ref: SessionRef, role: Role, sleep: Sl
     }
     await sleep(1_000);
   }
-}
-
-/** How many processes hold this session anywhere on the machine: two agents would write one conversation. */
-async function holders(d: Deps, id: string): Promise<number> {
-  const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));
-  if (code !== 0) throw new Error(`the process table cannot be read, so an agent may still run its session ${id}`);
-  return stdout.split("\n").filter((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args)).length;
 }
 
 /** Whether a started command runs. A foreground that cannot be read says nothing against it. */
@@ -184,23 +177,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       };
       // Written before the agent opens under this id, so a run that is cut off still knows it.
       record(old);
-      // Two agents would write one conversation. Nothing else is closed: a pane id alone does not say whose shell it is.
-      if (old && own && reopened) {
-        await turnOver(own, old, sleep);
-        const run = async (argv: readonly string[]) => {
-          const { code, stdout, stderr } = await d.exec(argv[0] ?? "", argv.slice(1));
-          return { code, out: stdout, err: stderr };
-        };
-        const ran = await sessionProcesses(own, run, old);
-        await own.close(old, "session");
-        // A closed omo takes a moment to end.
-        for (let i = 0; known && (await holders(d, known.id)) > 0; i++) {
-          if (i >= 30) throw new Error(`the agent that ran its session ${known.id} does not end`);
-          await sleep(1_000);
-        }
-        // What it watched outlives it, and the role starts its monitors again.
-        await stopLeftovers(run, ran);
-      }
+      if (old && own && reopened) await endReopened(d, own, old, id, sleep);
       // An omo host session is an agent, not a terminal a role's command can be started in.
       const rt = own && own.kind !== "omo-host" ? own : main;
       const { spec, command } = roleSession(
