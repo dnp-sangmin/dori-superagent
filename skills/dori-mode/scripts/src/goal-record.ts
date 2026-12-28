@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { sessionDirFor, sessionFileStart } from "./session-id.ts";
@@ -37,27 +37,81 @@ const readText = (path: string): string | undefined => {
   }
 };
 
-/** True when the omo session this launch started for lane `key` in `cwd` holds an active goal. */
-export const laneGoalActive = (sessionsDir: string, cwd: string, key: string, since: number): boolean => {
-  const dir = sessionDirFor(sessionsDir, cwd);
+/** The first (or last) `bytes` of a session file: some grow to hundreds of megabytes, and its first message is at the head. */
+const readPart = (path: string, bytes: number, from: "head" | "tail"): string => {
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    return "";
+  }
+  try {
+    const buffer = Buffer.alloc(bytes);
+    const start = from === "head" ? 0 : Math.max(0, statSync(path).size - bytes);
+    return buffer.toString("utf8", 0, readSync(fd, buffer, 0, bytes, start));
+  } finally {
+    closeSync(fd);
+  }
+};
+const HEAD_BYTES = 1 << 20;
+const TAIL_BYTES = 1 << 23;
+
+/** The omo session files for `cwd` with their ids; empty when another agent runs there or omo has not written one yet. */
+const sessionsIn = (dir: string): { readonly name: string; readonly id: string; readonly at: number }[] => {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
-    return false; // no omo session store for this cwd: another agent, or omo has not written the session yet
+    return [];
   }
-  const lane = `You are the ${key} lane`;
-  for (const name of names) {
+  return names.flatMap((name) => {
     const session = sessionFileStart(name);
-    if (!session || session.at < since - CLOCK_SLACK_MS) continue;
-    if (!firstUserText(readText(join(dir, name)) ?? "").includes(lane)) continue;
-    const record = readText(join(dir, "extensions", "goal", `${encodeURIComponent(session.id)}.json`));
-    if (record === undefined) return false;
-    try {
-      return (JSON.parse(record) as { goal?: { status?: unknown } | null }).goal?.status === "active";
-    } catch {
-      return false; // a record caught mid-write reads as no goal here; the next check reads it again
-    }
+    return session ? [{ name, ...session }] : [];
+  });
+};
+
+const namesLane = (path: string, key: string): boolean =>
+  firstUserText(readPart(path, HEAD_BYTES, "head")).includes(`You are the ${key} lane`);
+
+/** Whether the session's first user message is the launch prompt of lane `key`. */
+export const sessionNamesLane = (sessionsDir: string, cwd: string, id: string, key: string): boolean => {
+  const dir = sessionDirFor(sessionsDir, cwd);
+  const file = sessionsIn(dir).find((s) => s.id === id);
+  return file !== undefined && namesLane(join(dir, file.name), key);
+};
+
+/** The id of the newest omo session started for lane `key` in `cwd` since `since`: its first user message names the lane. */
+export const laneSession = (sessionsDir: string, cwd: string, key: string, since: number): string | undefined => {
+  const dir = sessionDirFor(sessionsDir, cwd);
+  return sessionsIn(dir)
+    .filter((s) => s.at >= since - CLOCK_SLACK_MS)
+    .sort((a, b) => b.at - a.at)
+    .find((s) => namesLane(join(dir, s.name), key))?.id;
+};
+
+/** The goal status omo keeps for a session (`active`, `paused`, `blocked`, ...); undefined when it has none. */
+export const goalStatus = (sessionsDir: string, cwd: string, id: string): string | undefined => {
+  const record = readText(
+    join(sessionDirFor(sessionsDir, cwd), "extensions", "goal", `${encodeURIComponent(id)}.json`),
+  );
+  if (record === undefined) return undefined;
+  try {
+    const status = (JSON.parse(record) as { goal?: { status?: unknown } | null }).goal?.status;
+    return typeof status === "string" ? status : undefined;
+  } catch {
+    return undefined; // a record caught mid-write reads as no goal here; the next check reads it again
   }
-  return false;
+};
+
+/** Whether the end of a session's file holds `text`. */
+export const sessionHolds = (sessionsDir: string, cwd: string, id: string, text: string): boolean => {
+  const dir = sessionDirFor(sessionsDir, cwd);
+  const file = sessionsIn(dir).find((s) => s.id === id);
+  return file !== undefined && readPart(join(dir, file.name), TAIL_BYTES, "tail").includes(text);
+};
+
+/** True when the omo session this launch started for lane `key` in `cwd` holds an active goal. */
+export const laneGoalActive = (sessionsDir: string, cwd: string, key: string, since: number): boolean => {
+  const id = laneSession(sessionsDir, cwd, key, since);
+  return id !== undefined && goalStatus(sessionsDir, cwd, id) === "active";
 };

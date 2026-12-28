@@ -7,7 +7,7 @@ import { type ChosenRuntimes, type Runner, runtimesFor } from "./run.ts";
 export type Proc = { readonly pid: number; readonly ppid: number; readonly cmd: string };
 export type SessionHit = {
   readonly id: string;
-  readonly via: "argv" | "child-env" | "start-time" | "runtime" | "none";
+  readonly via: "argv" | "child-env" | "start-time" | "first-message" | "runtime" | "none";
   readonly pid?: number;
 };
 
@@ -82,7 +82,9 @@ export const resolveSession = async (
   const argv = agent.cmd.split(/\s+/);
   const flagAt = argv.indexOf("--session");
   const fromFlag = flagAt >= 0 ? (argv[flagAt + 1] ?? "") : "";
-  if (fromFlag) return { id: fromFlag, via: "argv", pid: agent.pid };
+  // herdr brings an agent back with the path of its session file, dori with the bare id.
+  const inPath = /_([0-9a-f-]{36})\.jsonl$/.exec(fromFlag)?.[1];
+  if (fromFlag) return { id: inPath ?? fromFlag, via: "argv", pid: agent.pid };
   for (const child of descendants(table, agent.pid).slice(0, 40)) {
     const env = await deps.run(["ps", "eww", "-o", "command=", "-p", String(child.pid)]);
     const hit = ENV_ID.exec(env.out);

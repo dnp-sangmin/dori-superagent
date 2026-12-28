@@ -34,12 +34,12 @@ const sync: Command = async ({ values, deps }) => {
   console.log(values["write"] ? "WROTE session ids" : "READ_ONLY");
 };
 
-const boot: Command = async ({ deps, config }) => {
+export const bootReport = async ({ deps, config }: Pick<Parameters<Command>[0], "deps" | "config">) => {
   const sessionDirs = [
     process.env["PI_SESSION_DIR"],
     process.env["PI_SESSION_FILE"] && dirname(process.env["PI_SESSION_FILE"]),
   ];
-  const r = await bootCheck({
+  return bootCheck({
     ...deps,
     reports: new Reports(config.stateDir),
     worklog: new Worklog(config.stateDir),
@@ -47,6 +47,10 @@ const boot: Command = async ({ deps, config }) => {
     slack: envSlackCheck((token) => new Slack(fetchHttp, realClock, slackAuth(token))),
     monitorDirs: sessionDirs.flatMap((dir) => (dir ? [join(dir, "extensions", "terminal")] : [])),
   });
+};
+
+const boot: Command = async (context) => {
+  const r = await bootReport(context);
   for (const line of r.lines) console.log(line);
   process.exit(r.exitCode);
 };

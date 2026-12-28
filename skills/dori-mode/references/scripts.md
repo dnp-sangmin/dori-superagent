@@ -128,6 +128,16 @@ The record is `<stateDir>/worklog.jsonl`, one append per change, so the lead and
 
 `dori boot` prints `WORKLOG open=<n>` and one `OPEN <id> "<title>" source="<ref>" next="<next step>"` line per open item, so the lead continues each from its Next line. A damaged line (not a torn write, a duplicate close, or a `next`/`note` after a close) is `WORKLOG damaged <path>:<line>: <reason>` and makes the boot incomplete. A `next` or `note` after a close prints as `WORKLOG warning <path>:<line>: <reason>` and does not fail the boot.
 
+### `dori restore [--dry-run]`
+For after a reboot, or after the terminal runtime itself went down: every terminal is gone while the registry still names the lanes in them. It waits up to a minute for the runtime to answer, then takes each open lane:
+- `LIVE`: the lane's own agent is in its terminal; nothing is done.
+- `WOKEN <key> <session ref>`: reopened with `agentCommand` (without `{prompt}`) plus `--session <id>` where new lanes open (`laneRuntime`, else the default runtime), written to the registry before the agent starts, then sent one text that says its running work ended. A goal omo left `paused` or `blocked` is resumed first.
+- `REOPENED ... paused, so not woken`: a paused lane gets its session back and no text; `dori resume` stays the only end of a pause.
+- `SKIPPED`: `done-claimed`, `verified-done`, or an `omo-host` lane, whose host keeps its sessions.
+- `BARE`, `ELSEWHERE`, `NOT_SHOWN`, `MISMATCH`, `UNREADABLE`, `NO_SESSION`, `NOT_UP`, `NOT_WOKEN`, `FAILED`: named and left alone, and the command exits 1. Doubt never opens a session twice.
+
+Lanes open three at a time, and on Linux the next three wait while the CPU pressure is high. The steps of this boot are kept in `<stateDir>/restore/<boot id>.json`, so a login unit, a periodic check and a person can all run it: a lane is reopened and woken once, and a run that was cut off is continued by the next. It needs an agent that takes `--session <id>`, as omo does. At the end the lead's session, if it runs, gets one line with what came back, and the lines of `dori boot` are printed. It does not start the lead. herdr reopens agents itself after its server restarts, but as a bare `omo --session <file>` without the lane's model, flags, extensions and environment: such a lane is closed and opened again with them, unless it is in the middle of a turn (`BARE`).
+
 ### `dori pause <key> [--note TEXT]` / `dori resume <key> [--note TEXT]`
 `pause` is for when the owner said wait. It works on a `working` or `not-done` lane. It sends `/goal pause` to the lane's pane, then reads the screen back until the goal command's own line appears on a line of its own: `Goal paused`, or `cannot update goal: no goal exists`, since a lane with no goal has nothing to continue. Only then does it mark the lane `paused` (recorded in its history) and send Escape if a turn is running. The goal is paused first, so stopping the turn cannot hand off to a goal continuation. If the line does not appear, or the send fails, the lane is left as it was and the command prints `PAUSE_UNVERIFIED` and exits 3.
 
