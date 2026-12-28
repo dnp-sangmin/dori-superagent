@@ -9,7 +9,7 @@ export type HostSample = {
   readonly load1: number;
   readonly memFreePct: number;
   readonly diskFreeGb: number;
-  /** The folder that has only this much, when its volume is not the one of `/`. */
+  /** The folder that has only this much, when that is over 1 GB less than `/` has. */
   readonly diskPath?: string;
   readonly swapFreeGb: number;
   readonly panes: number;
@@ -76,7 +76,8 @@ const leastDisk = async (
 ): Promise<Pick<HostSample, "diskFreeGb" | "diskPath">> => {
   const read = async (path: string) => {
     const df = await run(["df", "-k", existing(path)]);
-    return { path, freeGb: num(df.out.split("\n").at(-1)?.trim().split(/\s+/)[3], 0) / 1_048_576 };
+    // The number before the capacity: a network share can have spaces in the name that comes first.
+    return { path, freeGb: num(/\s(\d+)\s+\d+%/.exec(df.out.split("\n").at(-1) ?? "")?.[1], 0) / 1_048_576 };
   };
   const [first, ...rest] = await Promise.all(paths.map(read));
   const least = rest.reduce((a, b) => (b.freeGb < a.freeGb ? b : a), first ?? { path: "/", freeGb: 0 });
@@ -87,7 +88,7 @@ const leastDisk = async (
 
 export const sampleHost = async (
   run: Runner,
-  diskPaths: readonly string[] = ["/"],
+  diskPaths: readonly string[],
   rts: ChosenRuntimes = runtimesFor({}, process.env, run),
 ): Promise<HostSample> => {
   const { load1, memFreePct } = await sampleLoadMemory(run);
