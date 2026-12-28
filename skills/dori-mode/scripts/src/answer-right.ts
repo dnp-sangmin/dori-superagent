@@ -123,8 +123,7 @@ export class AnswerRight {
     }
   }
 
-  /** Throws what a write would be refused with. */
-  require(): void {
+  private require(): void {
     const { holder, to } = this.state();
     if (holder === this.machine) return;
     const where = to ? `it went to ${to}` : "it was never given here";
@@ -201,7 +200,7 @@ export class AnswerRight {
     // Past this time reading has gone on by itself, and there may be a message that nobody has answered.
     if (this.clock.now() >= (mine.closingUntil ?? 0))
       throw new AnswerRightError("this machine slept through the hand-over; nothing changed, it still answers");
-    await change({ holder: null, epoch: from.epoch + 1, to });
+    await change({ holder: null, epoch: this.later(from.epoch), to });
   }
 
   private threads(): LedgerThread[] {
@@ -226,16 +225,24 @@ export class AnswerRight {
     });
   }
 
-  /** The first right of all, or the one of a machine that is gone. The caller has seen that no other machine answers. */
-  async takeAlone(): Promise<void> {
-    // The time, so that a machine that was away does not take a later hand-over from here for an old one.
-    const seconds = Math.floor(this.clock.now() / 1000);
-    await this.update(({ epoch }) => ({ holder: this.machine, epoch: Math.max(epoch + 1, seconds) }));
+  /** Moves are numbered by the time: machines that did not see each other's moves still agree on which came last. */
+  private later(epoch: number): number {
+    return Math.max(epoch + 1, this.clock.now());
+  }
+
+  /**
+   * The first right of all, or the one of a machine that is gone. The caller has seen that no other machine answers.
+   * Returns the machine the right was given to before: the file from here still works there, until `drop` runs on it.
+   */
+  async takeAlone(): Promise<string | undefined> {
+    const { to } = this.state();
+    await this.update(({ epoch }) => ({ holder: this.machine, epoch: this.later(epoch) }));
+    return to;
   }
 
   /** Stops answering here, with nobody to answer instead: for a machine that comes back after its right was taken. */
   async drop(): Promise<void> {
-    await this.update(({ epoch }) => ({ holder: null, epoch }));
+    await this.update(({ epoch }) => ({ holder: null, epoch: this.later(epoch) }));
     await this.locked("write", LOCK_EX, () => {});
   }
 }

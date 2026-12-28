@@ -79,6 +79,7 @@ test("the right goes from one machine to the other through the file", async () =
   const name = /machine=(\S+)/.exec((await next("right")).said)?.[1] ?? "";
   expect((await old("right", "give", "my-server", "--lead-idle")).said).toContain("not a machine name");
   expect((await old("right", "give", name)).said).toContain("no leadPane");
+  expect((await old("right", "give", name, "--lead-idle", "--wait", "Infinity")).said).toContain("must be a number");
   const given = await old("right", "give", name, "--lead-idle");
   const file = /(\S+\.json)/.exec(given.said)?.[1] ?? "";
   expect((await old(...post)).said).toContain(`it went to ${name}`);

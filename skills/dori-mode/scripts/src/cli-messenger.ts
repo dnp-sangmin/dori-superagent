@@ -35,17 +35,14 @@ const send: Command = async (cli) => {
   if (platform === "slack") {
     const ts = present("edit");
     const threadTs = present("thread");
-    const right = answerRight(config);
     const slack = new Slack(
       fetchHttp,
       realClock,
       slackAuth(envSlackToken() ?? die(NO_SLACK_TOKEN)),
       undefined,
       new ThreadLedger(`${config.stateDir}/slack-threads.json`),
-      right,
+      answerRight(config),
     );
-    // Before a draft is claimed: one that was never sent must stay a draft.
-    right?.require();
     if (ts !== undefined) await slack.edit(to, ts, text);
     else await deliver(cli, async () => (await slack.post(to, text, threadTs)).ts);
   } else if (platform === "telegram") {

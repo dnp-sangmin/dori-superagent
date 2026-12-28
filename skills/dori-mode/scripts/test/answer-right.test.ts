@@ -4,13 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AnswerRight, machineName } from "../src/answer-right.ts";
+import { settledBy } from "../src/cli-right.ts";
 import type { Http } from "../src/messenger/http.ts";
 import { Slack } from "../src/messenger/slack.ts";
 import type { Clock } from "../src/run.ts";
 
 const settled = async () => true;
-/** Passes at once: only a lock that is not free sleeps, and the one it waits for is let go in the same process. */
-const clock: Clock = { now: Date.now, sleep: async () => {} };
+let looked = 0;
+/** Goes on with every look, so no two moves share a time. Sleeps end at once: only a lock that is not free sleeps. */
+const clock: Clock = { now: () => Date.now() + ++looked, sleep: async () => {} };
 let root: string;
 let old: AnswerRight, next: AnswerRight;
 
@@ -168,4 +170,24 @@ test("a file system without a working lock refuses the write instead of hanging"
   const posted: string[] = [];
   await expect(slackOf(broken, posted).post("C1", "hello")).rejects.toThrow("not free");
   expect(posted).toEqual([]);
+});
+
+test("a hand-over that was never used is refused once the other machine was told to drop it", async () => {
+  const unused = await old.give("next", settled, 0);
+  expect(await old.takeAlone()).toBe("next");
+  await next.drop();
+  await expect(next.take(unused)).rejects.toThrow("old one");
+  expect([old.holds(), next.holds()]).toEqual([true, false]);
+  await next.take(await old.give("next", settled, 0));
+  expect([old.holds(), next.holds()]).toEqual([false, true]);
+});
+
+test("the lead has finished only when two looks in a row find it idle", async () => {
+  const looks = async (...seen: boolean[]) => [
+    await settledBy(async () => seen.shift() ?? false, clock)(),
+    seen.length,
+  ];
+  expect(await looks(false, true)).toEqual([false, 1]);
+  expect(await looks(true, false)).toEqual([false, 0]);
+  expect(await looks(true, true)).toEqual([true, 0]);
 });
