@@ -194,7 +194,9 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     const silentMin = Math.round((now - heard) / 60_000);
     let current = latest;
     if (running && silentMin >= deps.config.nudgeAfterMin && (current.lastNudgeAt ?? 0) < heard) {
-      current = await nudgeSilent({ deps, ref, now, acts }, current, silentMin);
+      const nudged = await nudgeSilent({ deps, ref, now, acts }, current, silentMin);
+      if (!nudged) return;
+      current = nudged;
     }
     const hook = deps.config.hooks.threadReply;
     // The post waits for the thread to be quiet, not the lane: a report resets the nudge clock only, so a lane that

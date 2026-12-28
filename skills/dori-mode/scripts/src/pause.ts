@@ -100,7 +100,8 @@ export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Prom
   if (!ref)
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} has no pane, so its goal cannot be resumed`], code: 3 };
   const goal = await goalCommand(deps, ref, "/goal resume", RESUMED_SHOWN, "active");
-  if (goal !== "confirmed")
+  // A stopped lane needs no goal to go on: the next freshness sweep wakes it.
+  if (goal !== "confirmed" && goal !== "stopped")
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} /goal resume ${goal}; lane left paused`], code: 3 };
   const now = deps.clock.now();
   // Quiet time starts again at the resume: a long pause must not turn into an instant nudge.
@@ -111,7 +112,13 @@ export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Prom
     lastFreshnessNote: undefined,
   });
   await deps.registry.write(resumed);
-  return { lane: resumed, lines: [`RESUMED ${lane.key} as ${statusOf(resumed)}, goal resumed`], code: 0 };
+  return {
+    lane: resumed,
+    lines: [
+      `RESUMED ${lane.key} as ${statusOf(resumed)}, ${goal === "stopped" ? "freshness wakes it" : "goal resumed"}`,
+    ],
+    code: 0,
+  };
 };
 
 export type PausedCheck = { readonly lane: Lane; readonly outcome: "working-while-paused" } | null;

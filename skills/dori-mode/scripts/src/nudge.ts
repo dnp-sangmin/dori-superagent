@@ -18,13 +18,20 @@ const screenOf = async (deps: FlowDeps, ref: Ref): Promise<string | undefined> =
 
 type Sweep = { readonly deps: FlowDeps; readonly ref: Ref; readonly now: number; readonly acts: SweepAct[] };
 
-/** Asks a lane that has gone quiet for a progress line, once per silence. Unsent text in its input is named instead. */
-export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane, silentMin: number): Promise<Lane> => {
+/**
+ * Asks a lane that has gone quiet for a progress line, once per silence. Unsent text in its input is named instead. Null:
+ * the lane was paused, claimed or closed since the sweep read it, and is not the sweep's any more.
+ */
+export const nudgeSilent = async (
+  { deps, ref, now, acts }: Sweep,
+  record: Lane,
+  silentMin: number,
+): Promise<Lane | null> => {
   const screen = await screenOf(deps, ref);
   // What cannot be read may hold a draft: nothing is typed, and the next sweep looks again.
   if (screen === undefined) return record;
   const open = await deps.registry.read(record.key);
-  if (!open || statusOf(open) !== statusOf(record)) return record;
+  if (!open || statusOf(open) !== statusOf(record)) return null;
   const text = `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`;
   const draft = hasDraft(screen);
   const delivery = draft ? undefined : await sendVerified(runtimesOf(deps), deps.clock, ref, text);
