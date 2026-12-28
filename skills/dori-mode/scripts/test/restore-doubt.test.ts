@@ -161,3 +161,9 @@ test("a session written down as the path of its file is the same session", async
   expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t1"]);
   expect(w.starts()[0]).toEndWith(`--session ${sid(1)}`);
 });
+
+test("a program that only reads the session's file does not hold the session", async () => {
+  await w.register(lane(1));
+  w.hands.table = `1 0 /sbin/init\n77 1 tail -F ${sessionPath(1)}\n78 1 /x/omo -p --system-prompt /m/${sid(1)}/prompt.md`;
+  expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t1"]);
+});

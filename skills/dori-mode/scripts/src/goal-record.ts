@@ -103,6 +103,16 @@ export const goalStatus = (sessionsDir: string, cwd: string, id: string): string
   }
 };
 
+/** True when the session's file is not in the folder of `cwd` but in another one: omo keeps a session by where it ran. */
+export const sessionElsewhere = (sessionsDir: string, cwd: string, id: string): boolean => {
+  if (sessionsIn(sessionDirFor(sessionsDir, cwd)).some((s) => s.id === id)) return false;
+  try {
+    return readdirSync(sessionsDir).some((dir) => sessionsIn(join(sessionsDir, dir)).some((s) => s.id === id));
+  } catch {
+    return false; // no session store at all
+  }
+};
+
 /** What dori itself sends under the lead's name: a wake after a restart, a nudge for silence, the receipt of a done claim. */
 const AUTOMATIC = /^\s*\[LEAD\] (?:\(restore |your work thread has had no update|done claim recorded)/;
 

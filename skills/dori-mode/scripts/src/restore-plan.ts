@@ -1,13 +1,21 @@
 /** What dori restore has to do, read from the registry, the terminals and the process table. It changes nothing. */
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { laneSession, leadSpokeSince, sessionNamesLane } from "./goal-record.ts";
+import { laneSession, leadSpokeSince, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
+import { hcLabels } from "./hc-labels.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import type { Journal } from "./restore-state.ts";
 import type { ChosenRuntimes } from "./run.ts";
-import { type Proc, procTable, resolveSession, type SessionHit } from "./session-id.ts";
+import { AGENT, type Proc, procTable, resolveSession, type SessionHit } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
+
+/** Every process of the machine. An empty answer is a failed one: it would read as "nothing runs", and every session as free. */
+export const processes = async (run: FlowDeps["run"]): Promise<Proc[]> => {
+  const table = await procTable(run);
+  if (table.length === 0) throw new Error("ps lists no process");
+  return table;
+};
 
 /** The process that is this lane's agent, or holds its session, wherever it runs. */
 export const runningAs = (table: readonly Proc[], lane: Lane, session: string | undefined): Proc | undefined =>
@@ -17,8 +25,11 @@ export const runningAs = (table: readonly Proc[], lane: Lane, session: string | 
 export const installed = async (deps: Pick<FlowDeps, "run">, ref: SessionRef): Promise<boolean> =>
   (await deps.run([ref.runtime, "--version"])).code !== 127;
 
+/** An agent with the lane's session or launch prompt. A monitor or a jq that only reads the session's file is not one. */
 const names = (cmd: string, lane: Lane, session: string | undefined): boolean =>
-  (session !== undefined && cmd.includes(session)) || cmd.includes(`You are the ${lane.key} lane; report as`);
+  AGENT.test(cmd) &&
+  ((session !== undefined && new RegExp(`--session .*${session}`).test(cmd)) ||
+    cmd.includes(`You are the ${lane.key} lane; report as`));
 
 /**
  * How herdr itself brings an agent back after its server restarts: omo with nothing but the path of its session file.
@@ -33,16 +44,6 @@ const LAUNCHING_MS = 3 * 60_000;
 
 /** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
 export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
-
-/** The labels dori gave an hc terminal; none for herdr, or when hc cannot say. hc gives old ids out again after a restart. */
-export const hcLabels = async (
-  deps: Pick<FlowDeps, "run">,
-  ref: SessionRef,
-): Promise<Readonly<Record<string, string>>> => {
-  if (ref.runtime !== "hc") return {};
-  const got = await deps.run(["hc", "--json", "get", ref.id]);
-  return got.code === 0 ? ((JSON.parse(got.out) as { labels?: Record<string, string> }).labels ?? {}) : {};
-};
 
 /** `ref` is where the lane was (to open) or is (to wake). */
 export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };
@@ -90,7 +91,7 @@ export const planRestore = async (
   const { lanes, unreadable } = await deps.registry.scan();
   for (const path of unreadable) fail(`UNREADABLE ${path}`);
   const cwdOf = (lane: Lane): string => lane.cwd ?? config.defaultCwd;
-  const table = await procTable(deps.run);
+  const table = await processes(deps.run);
   /**
    * The session to reopen. A recorded id can be a guess by start time that belongs to a lane started in the same second,
    * so it counts when a process proved it or its first message names this lane, and never when two lanes hold it.
@@ -132,7 +133,7 @@ export const planRestore = async (
     }
     const session = sessionFor(lane);
     // The roles are opened before the lanes, so one of them may have this lane's old id.
-    const labels = await hcLabels(deps, old);
+    const labels = await hcLabels(deps.run, old);
     const reused = labels["dori.role"] !== undefined && labels["dori.lane"] !== lane.key;
     const { status: agent, error } = reused ? {} : await statusLookup(rts, old);
     // No answer is no word that the lane is gone: herdr, once it is up, brings its agents back by itself.
@@ -204,6 +205,10 @@ export const planRestore = async (
     else if (!session)
       fail(
         `NO_SESSION ${lane.key} has no session of its own on record and none in its folder names it; reopen it by hand`,
+      );
+    else if (sessionElsewhere(config.sessionsDir, cwdOf(lane), session))
+      fail(
+        `WRONG_FOLDER ${lane.key} is recorded in ${cwdOf(lane)}, its session in another folder; correct its cwd in the registry`,
       );
     else if (dryRun) lines.push(`WOULD_OPEN ${lane.key} session=${session}`);
     else toOpen.push({ lane, ref: old, session });

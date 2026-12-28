@@ -1,8 +1,8 @@
 /** What the lead hears of a dori restore. */
 import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
+import { hcLabels } from "./hc-labels.ts";
 import { statusOf } from "./registry.ts";
-import { hcLabels } from "./restore-plan.ts";
 import type { Journal } from "./restore-state.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
@@ -43,7 +43,7 @@ export const tellLead = async (
   if (!text) return;
   const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
   // hc gives old ids out again: the lead's may be another role's or a lane's by now.
-  const role = (await hcLabels({ run }, lead))["dori.role"];
+  const role = (await hcLabels(run, lead))["dori.role"];
   const taken = (await registry.scan()).lanes.find(
     (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
   );

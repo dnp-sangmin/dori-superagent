@@ -6,6 +6,7 @@ import { type Lane, type Registry, sessionOf, statusOf, withStatus } from "./reg
 import { type ChosenRuntimes, type Clock, iso, type Runner, runtimesOf } from "./run.ts";
 import { sendVerified } from "./sessions.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
+import { hcLabels } from "./hc-labels.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
 import { Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
@@ -138,7 +139,13 @@ export const closeLane = async (
     const r = await deps.run(fill(hook, { thread: lane.thread, text: note, key: lane.key }));
     cleanup.push(r.code === 0 ? "thread marked done" : `thread hook failed: ${r.err.slice(0, 160)}`);
   }
-  const ref = sessionOf(lane);
+  let ref = sessionOf(lane);
+  // After a restart hc may have given this lane's old id to another lane's terminal.
+  const holder = ref && (await hcLabels(deps.run, ref))["dori.lane"];
+  if (ref && holder !== undefined && holder !== lane.key) {
+    cleanup.push(`pane ${ref.id} is lane ${holder} now: not closed`);
+    ref = undefined;
+  }
   if (ref) {
     const procs = await laneProcesses(runtimesOf(deps), deps.run, ref);
     const closed = await closeSession(deps, ref);

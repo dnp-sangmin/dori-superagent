@@ -1,9 +1,10 @@
 import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
+import { hcLabels } from "./hc-labels.ts";
 import { statusOf } from "./registry.ts";
-import { CLOSABLE, type Found, hcLabels, installed, isBare } from "./restore-plan.ts";
+import { CLOSABLE, type Found, installed, isBare, processes } from "./restore-plan.ts";
 import type { ChosenRuntimes } from "./run.ts";
-import { procTable, resolveSession } from "./session-id.ts";
+import { resolveSession } from "./session-id.ts";
 
 const POLL_MS = 2_000;
 const EXIT_TRIES = 15;
@@ -26,7 +27,7 @@ export const clearOld = async (
       return undefined;
     });
   if (!seen || seen.status === "gone") return;
-  const table = await procTable(run);
+  const table = await processes(run);
   const hit = await resolveSession(old, lane.cwd ?? config.defaultCwd, table, {
     run,
     rts,
@@ -39,7 +40,7 @@ export const clearOld = async (
     old.runtime === "hc" &&
     seen.shellInFront &&
     seen.foreground !== undefined &&
-    (await hcLabels({ run }, old))["dori.lane"] === lane.key;
+    (await hcLabels(run, old))["dori.lane"] === lane.key;
   if (leftover) return rts.for(old).close(old);
   const others = (await registry.scan()).lanes.some(
     (l) => l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(old),
@@ -57,7 +58,7 @@ export const clearOld = async (
   await rts.for(old).close(old);
   if (!bare) return;
   for (let i = 0; i < EXIT_TRIES; i++) {
-    if (!(await procTable(run)).some((p) => p.pid === hit.pid)) return;
+    if (!(await processes(run)).some((p) => p.pid === hit.pid)) return;
     await clock.sleep(POLL_MS);
   }
   throw new Error(`pid ${hit.pid} still holds the session after its pane was closed`);

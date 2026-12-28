@@ -52,6 +52,10 @@ export class Journal {
     const step = this.kept.lanes[key];
     return step?.opened === formatRef(ref) ? step : undefined;
   }
+  /** The terminal this boot last made for a lane, wherever the registry says the lane is. */
+  last(key: string): string | undefined {
+    return this.kept.lanes[key]?.opened;
+  }
   set(key: string, step: Step): void {
     this.kept.lanes[key] = step;
     this.save();

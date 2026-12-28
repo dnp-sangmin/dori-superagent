@@ -1,0 +1,86 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { closeLane } from "../src/done-flow.ts";
+import { restoreLanes } from "../src/restore.ts";
+import { systemBootId } from "../src/restore-state.ts";
+import { run as realRun } from "../src/run.ts";
+import { sessionDirFor } from "../src/session-id.ts";
+import { hcTerm } from "./hc-runner.ts";
+import { lane, restoreWorld, type RestoreWorld, sid } from "./restore-world.ts";
+
+// hc counts its terminals from t1 again after a restart, so an id in the registry can name someone else's terminal.
+let w: RestoreWorld;
+beforeEach(() => {
+  w = restoreWorld();
+});
+afterEach(() => w.state.done());
+
+test("a done lane whose old id went to a reopened lane gives it up, and closing it leaves that lane alone", async () => {
+  await w.register(lane(1), lane(2, { status: "done-claimed", pane: "t1", sessionRef: { runtime: "hc", id: "t1" } }));
+  const d = w.deps();
+  await restoreLanes(d);
+  const done = await d.registry.read("lane-2");
+  expect(done?.sessionRef).toBeUndefined();
+  expect(done?.history?.at(-1)?.note).toBe("its terminal hc:t1 is gone; lane lane-1 has that id now");
+  expect((await d.registry.read("lane-1"))?.sessionRef?.id).toBe("t1");
+});
+
+test("closing a lane never ends a terminal that is labelled as another lane's", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.role": "lane", "dori.lane": "lane-9" } });
+  const d = w.deps();
+  await w.register(lane(1));
+  const r = await closeLane(d, lane(1), "done");
+  expect(r.closed).toBe(true);
+  expect(r.lines.join()).toContain("pane t71 is lane lane-9 now: not closed");
+  expect(w.world.terminals["t71"]?.state).toBe("live");
+});
+
+test("a session kept in another folder than the lane's is named and left alone", async () => {
+  const dir = sessionDirFor(join(w.state.dir, "sessions"), "/elsewhere");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `2026-01-01T11-30-00-000Z_${sid(1)}.jsonl`), "{}\n");
+  await w.register(lane(1));
+  const r = await restoreLanes(w.deps());
+  expect(r.exitCode).toBe(1);
+  expect(r.lines[0]).toStartWith("WRONG_FOLDER lane-1 is recorded in /repo");
+  expect(w.starts()).toEqual([]);
+});
+
+test("an agent that comes up at a prompt is named with its state at once, and its terminal stays", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const run: typeof d.run = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    const t = w.world.terminals["t1"];
+    if (argv[2] === "send" && t) t.status = { state: "blocked", app: "omo" };
+    return answer;
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.lines).toEqual(["NOT_WOKEN lane-1 hc:t1 is open and blocked; look at its screen"]);
+  expect(w.world.terminals["t1"]?.state).toBe("live");
+});
+
+test("this system names its boot, the same each time", async () => {
+  const id = await systemBootId(realRun);
+  expect(id).toMatch(/^[0-9A-Fa-f-]{36}$/);
+  expect(await systemBootId(realRun)).toBe(id);
+});
+
+test("dori restore --dry-run reads a home, changes nothing and says so by its exit code", async () => {
+  const home = w.state.dir;
+  const hc = join(home, "hc");
+  writeFileSync(hc, "#!/bin/sh\necho '{\"terminals\":[]}'\n");
+  chmodSync(hc, 0o755);
+  const config = join(home, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({ stateDir: home, sessionsDir: join(home, "sessions"), defaultCwd: "/repo", runtime: "hc" }),
+  );
+  await w.register(lane(1));
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  const env = ["env", `PATH=${home}:/usr/bin:/bin`, `HOME=${home}`, `DORI_CONFIG=${config}`];
+  const r = await realRun([...env, process.execPath, cli, "restore", "--dry-run"], { timeoutMs: 20_000 });
+  expect(r).toMatchObject({ code: 0, out: `WOULD_OPEN lane-1 session=${sid(1)}\nRESTORE_OK` });
+});
