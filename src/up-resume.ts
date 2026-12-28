@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import {
   ORDER,
   type Opened,
@@ -81,9 +82,12 @@ const running = (pid: number): boolean => {
   }
 };
 
+const directory = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
 export type UpResumeOptions = {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly alive?: (pid: number) => boolean;
+  readonly isDirectory?: (path: string) => boolean;
 };
 
 /**
@@ -91,7 +95,7 @@ export type UpResumeOptions = {
  * recorded session id, so they come back in their own conversation; what waited for them moves to the new session.
  */
 export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = {}): Promise<readonly RoleUp[]> {
-  const { sleep = Bun.sleep, alive = running } = opts;
+  const { sleep = Bun.sleep, alive = running, isDirectory = directory } = opts;
   return await underUpLock(d, async () => {
     const main = d.runtimes.default;
     const used = new Set([main, ...Object.values(d.store.roles()).map((ref) => d.runtimes.for(ref))]);
@@ -135,7 +139,10 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
     const open = async (role: Role): Promise<RoleUp> => {
       const isAgent = role === "lead" || role === "duty";
       let old = d.store.roles()[role];
-      const mine = old && sessions[role]?.refs.includes(refText(old)) ? sessions[role] : undefined;
+      // Without a terminal the id is that of a first start that was cut off.
+      const mine = (old ? sessions[role]?.refs.includes(refText(old)) : sessions[role]?.refs.length === 0)
+        ? sessions[role]
+        : undefined;
       if (old && mine && mine.refs.length > 1) {
         old = placeOf(role) ?? old;
         await settleIn(role, mine, refFromText(mine.refs[0] ?? ""), old);
@@ -155,19 +162,20 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         did = !old ? "opened" : isAgent && !known ? "new-conversation" : "resumed";
         // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
         const at = (known === mine?.id ? mine?.cwd : paneCwd) ?? cwd;
+        if (!isDirectory(at)) throw new Error(`no directory ${at}`);
         const session = isAgent ? { id: known ?? randomUUID(), cwd: at } : undefined;
         // Never a second agent on one conversation: the one herdr reopened, here or in another terminal, makes room first.
-        const busy = session !== undefined && !stray && (await sessionRuns(d, session.id));
-        const other = old && stray ? { ref: old, ...stray } : busy ? await reopenedAt(rt, session.id) : undefined;
-        if (busy && !other)
-          throw new Error(`an agent runs its session ${session.id} in another terminal; close that one`);
+        const busy = known !== undefined && !stray && (await sessionRuns(d, known));
+        const other = old && stray ? { ref: old, ...stray } : busy ? await reopenedAt(rt, known) : undefined;
+        if (busy && !other) throw new Error(`an agent runs its session ${known} in another terminal; close that one`);
         if (other && !other.idle) return { role, ref: other.ref, did: "busy" };
         // Written before the agent opens under this id, so a run cut off here still knows it.
         if (session) record(role, session, [old]);
         const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
         // Queued before the steps that can fail: the next run finds the lead at work and would not think of it.
         const tell = (to: SessionRef): void => {
-          if (role === "lead" && did === "resumed")
+          const told = [to, old].some((at) => at && d.store.queued(at).some(({ text }) => text === RESTARTED));
+          if (role === "lead" && did === "resumed" && !told)
             d.store.enqueue(to, { at: d.now(), from: "dori-up", text: RESTARTED });
         };
         if (ref && held.by === "shell" && !other) {
@@ -179,7 +187,10 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
           if (session) record(role, session, [old, ref]);
           await settleIn(role, session, old, ref);
         }
-        await leavesPrompt(rt, ref, sleep);
+        if (!(await leavesPrompt(rt, ref, sleep)))
+          throw new Error(
+            `its command is not running: ${refText(ref)} is at its shell prompt; look there for the reason`,
+          );
       }
       opened[role] = grouped(d, ref);
       return { role, ref, did };

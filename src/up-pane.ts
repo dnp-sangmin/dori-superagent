@@ -122,14 +122,23 @@ export async function reopenedAt(
 /** Whether an agent holds this session anywhere on the machine: two of them would write one conversation. */
 export async function sessionRuns(d: Deps, id: string): Promise<boolean> {
   const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));
-  return code === 0 && stdout.split("\n").some((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args));
+  if (code !== 0) throw new Error(`the process table cannot be read, so an agent may still run its session ${id}`);
+  return stdout.split("\n").some((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args));
 }
 
-/** Waits, for 5 s at most, until a typed command has left the prompt: a second run would find it bare and type again. */
+/**
+ * Whether a typed command left the prompt. One that failed at once is back there, and a second run that finds the
+ * prompt types again. A foreground that cannot be read says nothing against the command.
+ */
 export async function leavesPrompt(
   rt: SessionRuntime,
   ref: SessionRef,
   sleep: (ms: number) => Promise<void>,
-): Promise<void> {
-  for (let i = 0; i < 20 && (await rt.probe(ref)).foreground?.every(atPrompt) !== false; i++) await sleep(250);
+): Promise<boolean> {
+  for (let i = 0; i < 40; i++) {
+    const front = (await rt.probe(ref)).foreground ?? [];
+    if (front.length > 0 && !front.every(atPrompt)) return true;
+    await sleep(250);
+  }
+  return !(await rt.probe(ref)).foreground?.length;
 }

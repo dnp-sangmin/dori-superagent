@@ -8,7 +8,7 @@ export const setup = (runtime: TerminalKind, alive: (pid: number) => boolean = (
   const d = w.deps({ runtime });
   const resume = async (cwd?: string) => {
     const { out } = await captureIo(async () => {
-      printRoles(d, await upResume(d, cwd, { sleep, alive }));
+      printRoles(d, await upResume(d, cwd, { sleep, alive, isDirectory: (path) => path !== "/gone" }));
       return 0;
     });
     return out.split("\n").map((line) => line.split(" ").slice(0, 3).join(" "));

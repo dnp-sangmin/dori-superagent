@@ -43,6 +43,8 @@ export class World {
   private gets = new Map<string, number>();
   /** `pane process-info` fails (exit 1) for every pane */
   processInfoFails = false;
+  /** a command typed into a pane ends at once: the shell is back at its prompt */
+  stuck = false;
   /** what `ps -A -o ppid=,stat=` prints; the shell of every herdr pane is 100 */
   jobs = "";
   /** what `ps -A -ww -o args=` prints */
@@ -155,6 +157,7 @@ export class World {
     }
     if (group === "pane" && verb === "run") {
       pane.ran.push(String(argv[3]));
+      if (!this.stuck) pane.foreground = "omo";
       return ok({});
     }
     if (group === "pane" && verb === "send-text") {
