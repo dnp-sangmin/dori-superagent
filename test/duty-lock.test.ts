@@ -36,8 +36,13 @@ describe("one duty loop per home", () => {
         if (!("nonce" in taken)) throw new Error(taken.holder);
         release(d, taken.nonce, lock);
       }
-      writeFileSync(lock, JSON.stringify({ pid: other.pid, at: Date.now(), nonce: "an older version, still running" }));
-      expect(acquire(d, lock)).toEqual({ holder: `locked by pid ${other.pid}` });
+      for (const live of [
+        { pid: other.pid, at: Date.now(), nonce: "an older version, still running" },
+        { pid: other.pid, at: 0, nonce: "a holder that could not read its own start", started: null },
+      ]) {
+        writeFileSync(lock, JSON.stringify(live));
+        expect(acquire(d, lock)).toEqual({ holder: `locked by pid ${other.pid}` });
+      }
     } finally {
       other.kill();
     }

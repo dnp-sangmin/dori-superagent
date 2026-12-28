@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { Deps } from "./harness.ts";
 import { processStart } from "./process-start.ts";
 
-/** `started` is the holder's ProcessStart id; locks from older versions, or from a host that does not tell, have none. */
-type LockBody = { pid: number; at: number; nonce: string; started?: string | undefined };
+/** `started` is the holder's ProcessStart id, null when its host did not tell; a lock from an older version has none. */
+type LockBody = { pid: number; at: number; nonce: string; started?: string | null };
 
 // How much later than its lock a holder may seem to have started, for clocks that were set in between.
 const CLOCK_SLACK_MS = 60_000;
@@ -21,7 +21,7 @@ function alive(pid: number): boolean {
 /** A pid alone does not name the holder: after a reboot or a container restart another program often has it. */
 function held(lock: LockBody): boolean {
   if (!alive(lock.pid)) return false;
-  const now = processStart(lock.pid);
+  const now = lock.started === null ? undefined : processStart(lock.pid);
   if (!now) return true;
   return lock.started === undefined ? !(now.at > lock.at + CLOCK_SLACK_MS) : now.id === lock.started;
 }
@@ -53,7 +53,7 @@ const sameLock = (a: LockBody | "missing" | "corrupt", b: LockBody | "missing" |
 export function acquire(d: Deps, path: string = d.store.lockPath("loop")): { nonce: string } | { holder: string } {
   const nonce = randomUUID();
   const tmp = `${path}.${nonce}`;
-  const mine: LockBody = { pid: process.pid, at: d.now(), nonce, started: processStart(process.pid)?.id };
+  const mine: LockBody = { pid: process.pid, at: d.now(), nonce, started: processStart(process.pid)?.id ?? null };
   writeFileSync(tmp, JSON.stringify(mine));
   try {
     for (let i = 0; i < 3; i++) {
