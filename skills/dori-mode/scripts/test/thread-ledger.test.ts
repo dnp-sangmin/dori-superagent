@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { ThreadLedger } from "../src/messenger/thread-ledger.ts";
@@ -53,4 +53,11 @@ test("threads that two processes record at the same time are all kept", async ()
     );
   expect(await Promise.all([recorder("C1").exited, recorder("C2").exited])).toEqual([0, 0]);
   expect(await new ThreadLedger(file).list()).toHaveLength(1000);
+});
+
+test("a lock file that cannot be opened does not lose the record of a message already posted", async () => {
+  mkdirSync(join(state.dir, "no-lock", ".lock"), { recursive: true });
+  const ledger = new ThreadLedger(fileOf("no-lock/ledger"));
+  await ledger.record("C1", "1000.000100", "1000.000100");
+  expect(await ledger.list()).toHaveLength(1);
 });

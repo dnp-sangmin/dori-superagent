@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { HeavyAdmissionError, underLock } from "../heavy-lock.ts";
+import { underLock } from "../heavy-lock.ts";
 
 export const tsAfter = (a: string, b: string): boolean => Number(a) > Number(b);
 
@@ -37,21 +37,23 @@ export class ThreadLedger {
   }
 
   /**
-   * One writer at a time from the read to the rename, or a thread another process records in between is lost. Where
-   * flock(2) is missing the change goes on without it: the message is already posted, and an error here would make the
-   * sender post it again.
+   * One writer at a time from the read to the rename, or a thread another process records in between is lost. When the
+   * lock cannot be taken (no flock(2) here, or a lock file this user may not open) the change goes on without it: the
+   * message is already posted, and an error here would make the sender post it again.
    */
   private async exclusively(change: () => Promise<void>): Promise<void> {
     const dir = dirname(this.file);
     mkdirSync(dir, { recursive: true });
+    let locked = false;
     const section = async () => {
+      locked = true;
       await this.load();
       await change();
     };
     try {
       await underLock(dir, section);
     } catch (e) {
-      if (!(e instanceof HeavyAdmissionError)) throw e;
+      if (locked) throw e;
       await section();
     }
   }
