@@ -97,15 +97,23 @@ export const sessionElsewhere = (sessionsDir: string, cwd: string, id: string): 
   }
 };
 
+const goalStatus = (sessionsDir: string, cwd: string, id: string): unknown => {
+  const dir = join(sessionDirFor(sessionsDir, cwd), "extensions", "goal");
+  const record = readText(join(dir, `${encodeURIComponent(id)}.json`));
+  if (record === undefined) return undefined;
+  try {
+    return (JSON.parse(record) as { goal?: { status?: unknown } | null }).goal?.status;
+  } catch {
+    return undefined; // a record caught mid-write reads as no goal here; the next check reads it again
+  }
+};
+
 /** True when the omo session this launch started for lane `key` in `cwd` holds an active goal. */
 export const laneGoalActive = (sessionsDir: string, cwd: string, key: string, since: number): boolean => {
   const id = laneSession(sessionsDir, cwd, key, since);
-  const dir = join(sessionDirFor(sessionsDir, cwd), "extensions", "goal");
-  const record = id === undefined ? undefined : readText(join(dir, `${encodeURIComponent(id)}.json`));
-  if (record === undefined) return false;
-  try {
-    return (JSON.parse(record) as { goal?: { status?: unknown } | null }).goal?.status === "active";
-  } catch {
-    return false; // a record caught mid-write reads as no goal here; the next check reads it again
-  }
+  return id !== undefined && goalStatus(sessionsDir, cwd, id) === "active";
 };
+
+/** True when the goal of session `id` is paused, also where no pause got into the registry. */
+export const goalPaused = (sessionsDir: string, cwd: string, id: string): boolean =>
+  goalStatus(sessionsDir, cwd, id) === "paused";
