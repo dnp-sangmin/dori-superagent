@@ -130,9 +130,13 @@ const check = async ([root, before, events, moment, view, setting]: Case, n: num
   expect([await poll(), await poll()]).toEqual([blind && !order.includes("post") ? [] : ["Z"], []]);
 };
 
-test(`what a person wrote is printed, and once, in all ${cases.length} orders`, async () => {
+// Apart, so that no single test runs long on a busy machine.
+const groups = Map.groupBy(cases.entries(), ([, [root, before, events]]) =>
+  [root, before, events].map((part) => part || "-").join(" | "),
+);
+test.each([...groups])("what a person wrote is printed, and once: %s", async (_, group) => {
   const wrong: string[] = [];
-  for (const [n, one] of cases.entries())
+  for (const [n, one] of group)
     await check(one, n).catch((e: unknown) => {
       wrong.push(
         `${one.map((part) => part || "-").join(" | ")}: ${e instanceof Error ? Bun.stripANSI(e.message).replaceAll(/\s+/g, " ").slice(0, 160) : e}`,
