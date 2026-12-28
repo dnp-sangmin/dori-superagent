@@ -1,36 +1,38 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import {
-  ORDER,
-  type Opened,
-  roleSession,
-  saveUpState,
-  underUpLock,
-  upLine,
-  upState,
-  type AgentSession,
-} from "./cli-up.ts";
-import { shq } from "./delivery.ts";
+import { type Opened, ORDER, roleSession, saveUpState, underUpLock, upLine, upState } from "./cli-up.ts";
 import type { Deps } from "./harness.ts";
 import { drainForward, moveInbox } from "./migrate-inbox.ts";
 import { refFromText, refText } from "./refs.ts";
+import { interactiveShellInFront } from "./runtime/foreground.ts";
 import { groupId } from "./runtime/group.ts";
-import { type CreateSpec, openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
+import { openSession, type Probe, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
-import { ANSWER_MS, answersIn, heldBy, leavesPrompt, reopenedAt, sessionRuns, settle } from "./up-pane.ts";
 
 const RUNTIME_WAIT_S = 60;
-const RESTARTED =
-  "[RESTARTED] Your terminal or this machine restarted, and your session was continued. Monitors and background " +
-  "commands you had are gone: arm them again, then check the lanes.";
+const SETTLE_S = 15;
+/** How long a runtime gets for one answer: a call that hangs would keep every other role down, and the lock held. */
+const ANSWER_MS = 10_000;
 
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/**
- * Right after a boot the runtime may not answer yet. Why it still does not after a minute, or undefined once it does.
- * A list that fails is no word that every session is gone.
- */
-async function unreachable(rt: SessionRuntime, sleep: (ms: number) => Promise<void>): Promise<string | undefined> {
+export async function answersIn<T>(ms: number, call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1_000} s`)), ms);
+  });
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Sleep = (ms: number) => Promise<void>;
+const look = (rt: SessionRuntime, ref: SessionRef): Promise<Probe> => answersIn(ANSWER_MS, rt.probe(ref));
+
+/** Right after a boot the runtime may not answer yet. Why it still does not after a minute, or undefined once it does. */
+async function unreachable(rt: SessionRuntime, sleep: Sleep): Promise<string | undefined> {
   const end = Date.now() + RUNTIME_WAIT_S * 1_000;
   for (let i = 1; ; i++) {
     try {
@@ -44,46 +46,65 @@ async function unreachable(rt: SessionRuntime, sleep: (ms: number) => Promise<vo
   }
 }
 
-/** A stored role ref has no group; a role opened beside this one needs it. */
-const grouped = (d: Deps, ref: SessionRef): SessionRef => ({
-  ...ref,
-  group: ref.group ?? (ref.runtime === "herdr" ? ref.id.slice(0, ref.id.indexOf(":")) : groupId(d.store.root)),
-});
+/** The command line `dori up` gives each role. */
+const RUNS: Readonly<Record<Role, (argv: readonly string[]) => boolean>> = {
+  lead: (argv) => argv.includes("--append-system-prompt"),
+  duty: (argv) => argv.includes("--append-system-prompt"),
+  "duty-loop": (argv) => argv.includes("duty") && argv.includes("--interval"),
+  "hourly-loop": (argv) => argv.at(-1) === "loop",
+};
 
-/**
- * `new-conversation`: the role is back, its session was not known. `busy`: herdr reopened it, and it works. `unsure`:
- * kept, but what its terminal holds was not recognised. `unreachable` and `failed` say why.
- */
+/** Whether the role's terminal is gone, runs the role, or holds something else. */
+async function heldBy(
+  rt: SessionRuntime,
+  ref: SessionRef,
+  role: Role,
+  sleep: Sleep,
+): Promise<"gone" | "role" | "else"> {
+  // herdr answers before it has its panes back, and one shows a shell before what runs in it: there a look is not enough.
+  for (let i = ref.runtime === "herdr" ? SETTLE_S : 1; ; i--) {
+    const { status, foreground } = await look(rt, ref);
+    if (foreground?.some(({ argv }) => RUNS[role](argv))) return "role";
+    if (i <= 1) return status === "gone" ? "gone" : "else";
+    await sleep(1_000);
+  }
+}
+
+/** Whether an agent holds this session anywhere on the machine: two of them would write one conversation. */
+async function sessionRuns(d: Deps, id: string): Promise<boolean> {
+  const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));
+  if (code !== 0) throw new Error(`the process table cannot be read, so an agent may still run its session ${id}`);
+  return stdout.split("\n").some((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args));
+}
+
+/** Whether a started command runs. A foreground that cannot be read says nothing against it. */
+async function runs(rt: SessionRuntime, ref: SessionRef, sleep: Sleep): Promise<boolean> {
+  for (let i = 0; ; i++) {
+    const { foreground = [] } = await look(rt, ref);
+    if (foreground.length > 0 && !interactiveShellInFront(foreground)) return true;
+    if (i >= 40) return foreground.length === 0;
+    await sleep(250);
+  }
+}
+
+/** `new-conversation`: the role is back, its session was not known. `left` and `failed` say why. */
 export type RoleUp = {
   readonly role: Role;
   readonly ref: SessionRef | undefined;
-  readonly did: "kept" | "opened" | "resumed" | "new-conversation" | "busy" | "unsure" | "unreachable" | "failed";
+  readonly did: "kept" | "opened" | "resumed" | "new-conversation" | "left" | "failed";
   readonly why?: string;
 };
-
-const running = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
-
-const directory = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
-
-export type UpResumeOptions = {
-  readonly sleep?: (ms: number) => Promise<void>;
-  readonly alive?: (pid: number) => boolean;
-  readonly isDirectory?: (path: string) => boolean;
-};
+export type UpResumeOptions = { readonly sleep?: Sleep; readonly isDirectory?: (path: string) => boolean };
 
 /**
- * Opens only the roles that are down, so it can run at every boot and again at any time. The lead and duty get a
+ * Opens only the roles whose terminal is gone, so it can run at every boot and again at any time. The lead and duty get a
  * recorded session id, so they come back in their own conversation; what waited for them moves to the new session.
  */
 export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = {}): Promise<readonly RoleUp[]> {
-  const { sleep = Bun.sleep, alive = running, isDirectory = directory } = opts;
+  const {
+    sleep = Bun.sleep,
+    isDirectory = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true,
+  } = opts;
   return await underUpLock(d, async () => {
     const main = d.runtimes.default;
     const used = new Set([main, ...Object.values(d.store.roles()).map((ref) => d.runtimes.for(ref))]);
@@ -91,142 +112,104 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
     const saved = upState(d);
     const cwd = given ?? saved?.cwd ?? process.cwd();
     const sessions = { ...saved?.sessions };
-    const record = (role: Role, session: AgentSession, refs: readonly (SessionRef | undefined)[]): void => {
-      sessions[role] = { ...session, refs: refs.flatMap((ref) => (ref ? [refText(ref)] : [])) };
-      saveUpState(d, { cwd, sessions });
-    };
-    /** The role is in its new terminal; its messages follow. Every step can be cut off and done again. */
-    const settleIn = async (
-      role: Role,
-      session: AgentSession | undefined,
-      from: SessionRef | undefined,
-      to: SessionRef,
-    ): Promise<void> => {
-      d.store.setRole(role, to);
-      if (from && refText(from) !== refText(to)) {
+    const opened: Opened = {};
+
+    /** What waited for a role follows it to its new terminal; then its session belongs to that one alone. */
+    const settleIn = async (role: Role, from: SessionRef | undefined, to: SessionRef): Promise<void> => {
+      if (from) {
         await moveInbox(d, from, to, { sleep });
         await drainForward(d, from, to, { sleep });
       }
-      if (session) record(role, session, [to]);
+      const session = sessions[role];
+      if (session) sessions[role] = { ...session, refs: [refText(to)] };
+      saveUpState(d, { cwd, sessions });
     };
-    /** Where the role is; a move that was cut off had already opened its last terminal. */
+
+    /** Two terminals on record: a run was cut off, or could not lock the inbox, while the role moved to the last one. */
     const placeOf = (role: Role): SessionRef | undefined => {
       const ref = d.store.roles()[role];
       const refs = sessions[role]?.refs ?? [];
-      return ref && refs.includes(refText(ref)) ? refFromText(refs.at(-1) ?? "") : ref;
+      return ref && refs.length === 2 && refs.includes(refText(ref)) ? refFromText(refs[1] ?? "") : ref;
     };
-    await Promise.all(
-      ORDER.map(async (role) => {
+    // All at once: herdr is given a while for each that seems to be gone.
+    const looks = new Map(
+      ORDER.map((role) => {
         const ref = placeOf(role);
-        if (ref === undefined || silent.get(d.runtimes.for(ref)) !== undefined) return;
-        // A probe that fails fails again below, where it is said.
-        await settle(d.runtimes.for(ref), ref, role, sleep).catch(() => {});
+        const rt = ref && d.runtimes.for(ref);
+        if (!rt || silent.get(rt) !== undefined) return [role, undefined] as const;
+        return [role, heldBy(rt, ref, role, sleep).catch((e: unknown) => new Error(reasonOf(e)))] as const;
       }),
     );
-    const opened: Opened = {};
-    const open = async (role: Role): Promise<RoleUp> => {
+
+    const bringUp = async (role: Role): Promise<RoleUp> => {
       const isAgent = role === "lead" || role === "duty";
-      let old = d.store.roles()[role];
-      // Without a terminal the id is that of a first start that was cut off.
-      const mine = (old ? sessions[role]?.refs.includes(refText(old)) : sessions[role]?.refs.length === 0)
-        ? sessions[role]
-        : undefined;
-      if (old && mine && mine.refs.length > 1) {
-        old = placeOf(role) ?? old;
-        await settleIn(role, mine, refFromText(mine.refs[0] ?? ""), old);
+      const old = placeOf(role);
+      const [from, to] = sessions[role]?.refs ?? [];
+      if (old && from !== undefined && to === refText(old)) {
+        d.store.setRole(role, old);
+        await settleIn(role, refFromText(from), old);
       }
       const own = old && d.runtimes.for(old);
       const noAnswer = silent.get(own ?? main);
-      if (noAnswer !== undefined) return { role, ref: old, did: "unreachable", why: noAnswer };
-      const { held, cwd: paneCwd } =
-        old && own ? await heldBy(d, own, old, role) : { held: { by: "nobody" } as const, cwd: undefined };
-      const stray = held.by === "reopened" ? held : undefined;
-      let ref = old;
-      let did: RoleUp["did"] = stray ? "busy" : held.by === "something" ? "unsure" : "kept";
-      if (!ref || held.by === "nobody" || held.by === "shell" || stray?.idle) {
-        // An omo host session is an agent, not a terminal a role's command can be started in.
-        const rt = own && own.kind !== "omo-host" ? own : main;
-        const known = stray?.session ?? mine?.id;
-        did = !old ? "opened" : isAgent && !known ? "new-conversation" : "resumed";
-        // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
-        const at = (known === mine?.id ? mine?.cwd : paneCwd) ?? cwd;
-        if (!isDirectory(at)) throw new Error(`no directory ${at}`);
-        const session = isAgent ? { id: known ?? randomUUID(), cwd: at } : undefined;
-        // Never a second agent on one conversation: the one herdr reopened, here or in another terminal, makes room first.
-        const busy = known !== undefined && !stray && (await sessionRuns(d, known));
-        const other = old && stray ? { ref: old, ...stray } : busy ? await reopenedAt(rt, known) : undefined;
-        if (busy && !other) throw new Error(`an agent runs its session ${known} in another terminal; close that one`);
-        if (other && !other.idle) return { role, ref: other.ref, did: "busy" };
-        // Written before the agent opens under this id, so a run cut off here still knows it.
-        if (session) record(role, session, [old]);
-        const { spec, command } = roleSession(d, rt, role, at, opened, session?.id);
-        // Queued before the steps that can fail: the next run finds the lead at work and would not think of it.
-        const tell = (to: SessionRef): void => {
-          const told = [to, old].some((at) => at && d.store.queued(at).some(({ text }) => text === RESTARTED));
-          if (role === "lead" && did === "resumed" && !told)
-            d.store.enqueue(to, { at: d.now(), from: "dori-up", text: RESTARTED });
-        };
-        if (ref && held.by === "shell" && !other) {
-          tell(ref);
-          await rt.start(ref, paneCwd === at ? command : `cd ${shq(at)} && ${command}`);
-        } else {
-          ref = other ? await replace(rt, other.ref, other.pid, spec, command) : await openSession(rt, spec, command);
-          tell(ref);
-          if (session) record(role, session, [old, ref]);
-          await settleIn(role, session, old, ref);
-        }
-        if (!(await leavesPrompt(rt, ref, sleep)))
-          throw new Error(
-            `its command is not running: ${refText(ref)} is at its shell prompt; look there for the reason`,
-          );
+      if (noAnswer !== undefined) throw new Error(noAnswer);
+      const held = (await looks.get(role)) ?? "gone";
+      if (held instanceof Error) throw held;
+      if (old && held !== "gone") {
+        // A stored role ref has no group; a role opened beside this one needs it.
+        const group = old.runtime === "herdr" ? old.id.slice(0, old.id.indexOf(":")) : groupId(d.store.root);
+        opened[role] = { ...old, group: old.group ?? group };
+        if (held === "role") return { role, ref: old, did: "kept" };
+        return { role, ref: old, did: "left", why: "its terminal does not show the role; close it and run this again" };
       }
-      opened[role] = grouped(d, ref);
-      return { role, ref, did };
+      // The id belongs to the terminal it was recorded with; without one, to a first start that was cut off.
+      const mine = sessions[role];
+      const known = (old ? mine?.refs.includes(refText(old)) : mine?.refs.length === 0) ? mine : undefined;
+      // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
+      const at = known?.cwd ?? cwd;
+      if (!isDirectory(at)) throw new Error(`no directory ${at}`);
+      if (known && (await sessionRuns(d, known.id)))
+        throw new Error(`an agent runs its session ${known.id} in another terminal; close that one`);
+      const id = known?.id ?? randomUUID();
+      const record = (...refs: (SessionRef | undefined)[]): void => {
+        if (isAgent) sessions[role] = { id, cwd: at, refs: refs.flatMap((ref) => (ref ? [refText(ref)] : [])) };
+        saveUpState(d, { cwd, sessions });
+      };
+      // Written before the agent opens under this id, so a run that is cut off still knows it.
+      record(old);
+      // An omo host session is an agent, not a terminal a role's command can be started in.
+      const rt = own && own.kind !== "omo-host" ? own : main;
+      const { spec, command } = roleSession(d, rt, role, at, opened, isAgent ? id : undefined);
+      const ref = await openSession(rt, spec, command);
+      if (!(await runs(rt, ref, sleep))) {
+        await rt.close(ref, "session");
+        throw new Error("its command ended at once");
+      }
+      record(old, ref);
+      d.store.setRole(role, ref);
+      await settleIn(role, old, ref);
+      opened[role] = ref;
+      return { role, ref, did: !old ? "opened" : isAgent && !known ? "new-conversation" : "resumed" };
     };
     const done: RoleUp[] = [];
     // One role that fails does not keep the others down.
     for (const role of ORDER)
       done.push(
-        await open(role).catch((e) => ({ role, ref: d.store.roles()[role], did: "failed" as const, why: reasonOf(e) })),
+        await bringUp(role).catch((e) => ({
+          role,
+          ref: d.store.roles()[role],
+          did: "failed" as const,
+          why: reasonOf(e),
+        })),
       );
     return done;
   });
-
-  /** The new pane first: closing the last one of a workspace closes the workspace. */
-  async function replace(
-    rt: SessionRuntime,
-    old: SessionRef,
-    pid: number | undefined,
-    spec: CreateSpec,
-    command: string,
-  ): Promise<SessionRef> {
-    const ref = await rt.create(spec);
-    try {
-      await rt.close(old, "session");
-      // Two agents must not hold one session.
-      for (let i = 0; pid !== undefined && alive(pid); i++) {
-        if (i >= 40) throw new Error(`the agent herdr reopened in ${refText(old)} (pid ${pid}) does not end`);
-        await sleep(250);
-      }
-      await rt.start(ref, command);
-      return ref;
-    } catch (e) {
-      await rt.close(ref, "session");
-      throw e;
-    }
-  }
 }
-
-const HINT: Partial<Record<RoleUp["did"], string>> = {
-  busy: "herdr reopened it without its instructions; run this again when it is idle",
-  unsure: "not recognised as the role; look at it, and close it if it is not",
-};
 
 /** One line for each role, then the same line `dori up` ends with. False when a role may still be down. */
 export function printRoles(d: Deps, done: readonly RoleUp[]): boolean {
-  for (const { role, ref, did, why = HINT[did] } of done)
+  for (const { role, ref, did, why } of done)
     console.log(`${did.toUpperCase()} ${role} ${ref ? refText(ref) : "-"}${why === undefined ? "" : `: ${why}`}`);
   const at = Object.fromEntries(done.flatMap(({ role, ref }) => (ref ? [[role, ref]] : [])));
   console.log(upLine(d, d.runtimes.default.kind, at));
-  return !done.some(({ did }) => did === "unreachable" || did === "failed");
+  return !done.some(({ did }) => did === "left" || did === "failed");
 }

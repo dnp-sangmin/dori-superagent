@@ -3,12 +3,12 @@ import type { SessionRef, TerminalKind } from "../src/runtime/types.ts";
 import { World } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
 
-export const setup = (runtime: TerminalKind, alive: (pid: number) => boolean = () => false, sleep = async () => {}) => {
+export const setup = (runtime: TerminalKind, sleep = async () => {}) => {
   const w = new World();
   const d = w.deps({ runtime });
   const resume = async (cwd?: string) => {
     const { out } = await captureIo(async () => {
-      printRoles(d, await upResume(d, cwd, { sleep, alive, isDirectory: (path) => path !== "/gone" }));
+      printRoles(d, await upResume(d, cwd, { sleep, isDirectory: (path) => path !== "/gone" }));
       return 0;
     });
     return out.split("\n").map((line) => line.split(" ").slice(0, 3).join(" "));

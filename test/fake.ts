@@ -45,8 +45,6 @@ export class World {
   processInfoFails = false;
   /** a command typed into a pane ends at once: the shell is back at its prompt */
   stuck = false;
-  /** what `ps -A -o ppid=,stat=` prints; the shell of every herdr pane is 100 */
-  jobs = "";
   /** what `ps -A -ww -o args=` prints */
   commands = "";
   /** a command named `slow-hook` awaits this before answering (a hook that hangs) */
@@ -109,7 +107,6 @@ export class World {
     if (cmd === "gh") return { stderr: "", ...this.gh(argv) };
     if (cmd === "git") return { stderr: "", ...this.git(argv) };
     if (cmd === "ps" && argv.at(-1) === "args=") return { code: 0, stdout: this.commands, stderr: "" };
-    if (cmd === "ps" && argv.at(-1) === "ppid=,stat=") return { code: 0, stdout: this.jobs, stderr: "" };
     if (cmd === "hc") return this.hc.exec(cmd, argv);
     if (cmd !== "herdr") return { stderr: "", ...this.reviewer(argv) };
     const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), stderr: "" });

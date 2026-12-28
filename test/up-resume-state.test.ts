@@ -6,8 +6,7 @@ import { acquire, release } from "../src/loop-lock.ts";
 import { href } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
 import { hc, idIn, running, setup } from "./up-resume-setup.ts";
-import { ANSWER_MS, answersIn } from "../src/up-pane.ts";
-import { printRoles, upResume } from "../src/up-resume.ts";
+import { answersIn, printRoles, upResume } from "../src/up-resume.ts";
 
 describe("dori up --resume: whose session, whose pane", () => {
   test("a role that something else moved since does not get the old conversation back", async () => {
@@ -52,49 +51,6 @@ describe("dori up --resume: whose session, whose pane", () => {
     expect(JSON.parse(readFileSync(file, "utf8")).sessions.lead.refs).toEqual(["hc:t1"]);
   });
 
-  test("nothing is typed where an agent may live: a shell beside it, an empty list, an agent suspended behind its shell", async () => {
-    const { w, d, resume } = setup("herdr");
-    await resume("/w");
-    const omo = { name: "omo", argv: ["omo"] };
-    const shell = { name: "zsh", argv: ["zsh", "-i"] };
-    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = [running];
-    const lead = w.panes.get("w1:p2")!;
-    for (const [status, foreground] of [
-      ["shell", [omo, shell]],
-      ["shell", []],
-      ["idle", [shell]],
-      ["shell", [{ name: "bash", argv: ["bash", "deploy.sh"] }]],
-      ["idle", [{ name: "omo", argv: ["omo", "--session", "notes"] }]],
-    ] as const) {
-      Object.assign(lead, { status, foreground, ran: [] });
-      expect((await resume())[0]).toBe("UNSURE lead w1:p2:");
-      expect(lead.ran).toEqual([]);
-    }
-    Object.assign(lead, { status: "shell", foreground: [shell] });
-    w.jobs = "  1 Ss\n  100 T\n";
-    expect((await resume())[0]).toBe("UNSURE lead w1:p2:");
-    w.jobs = "";
-    const exec = d.exec;
-    Object.assign(d, { exec: async () => Promise.reject(new Error("no ps here")) });
-    expect((await resume())[0]).toBe("UNSURE lead w1:p2:");
-    Object.assign(d, { exec });
-    expect((await resume())[0]).toBe("RESUMED lead w1:p2");
-  });
-
-  test("hc goes on calling a suspended agent idle: its shell is not typed into, one with nothing behind it is", async () => {
-    const { w, resume, sent } = setup("hc");
-    await resume("/w");
-    for (const t of w.hc.terminals.values()) t.foreground = running;
-    const lead = w.hc.terminals.get("t1")!;
-    lead.foreground = { name: "zsh", argv: ["-zsh"], pid: 900 };
-    w.hc.calls.length = 0;
-    w.jobs = "900 T+\n";
-    expect((await resume())[0]).toBe("UNSURE lead hc:t1:");
-    expect(sent()).toEqual([]);
-    w.jobs = "900 S\n";
-    expect((await resume())[0]).toBe("RESUMED lead hc:t1");
-  });
-
   test("a conversation comes back in its own directory, whatever directory is given later", async () => {
     const { w, resume, reboot } = setup("hc");
     await resume("/a");
@@ -116,7 +72,7 @@ describe("dori up --resume: whose session, whose pane", () => {
       printRoles(d, await upResume(d, undefined, { sleep: async () => {}, isDirectory: () => true })) ? 0 : 1,
     );
     expect(code).toBe(1);
-    expect(out).toMatch(/^UNREACHABLE lead w9:p9: .*no herdr server/);
+    expect(out).toMatch(/^FAILED lead w9:p9: .*no herdr server/);
     expect(out).toContain("RESUMED duty hc:t5");
     expect(out).toContain("RESUMED hourly-loop hc:t7");
     expect(d.store.roles().lead).toEqual({ runtime: "herdr", id: "w9:p9" });
@@ -131,26 +87,23 @@ describe("dori up --resume: whose session, whose pane", () => {
     const first = await resume();
     expect(first.slice(0, 2)).toEqual(["FAILED lead hc:t5:", "RESUMED duty hc:t6"]);
     free?.();
-    // The lead is at work by now; it still has to hear that its monitors are gone, once.
     for (const t of w.hc.terminals.values()) t.foreground = running;
     expect((await resume())[0]).toBe("KEPT lead hc:t5");
-    const texts = d.store.queued(hc("t5")).map((m) => m.text);
-    expect(texts).toContain("waited");
-    expect(texts.filter((text) => text.startsWith("[RESTARTED]"))).toHaveLength(1);
+    expect(d.store.queued(hc("t5")).map((m) => m.text)).toEqual(["waited"]);
   });
 
-  test("a command that ends at once is said, and the lead is told of the restart once however often it is tried", async () => {
+  test("a command that ends at once is said, its terminal is closed, and the next run tries again", async () => {
     const { w, d, resume } = setup("herdr");
     await resume("/w");
     for (const p of w.panes.values()) p.foreground = [running];
-    w.panes.get("w1:p2")!.foreground = "-bash";
+    w.panes.delete("w1:p2");
     w.stuck = true;
+    const before = w.panes.size;
     expect((await resume()).slice(0, 2)).toEqual(["FAILED lead w1:p2:", "KEPT duty w1:p3"]);
-    expect((await resume())[0]).toBe("FAILED lead w1:p2:");
-    expect(d.store.queued(href("w1:p2"))).toHaveLength(1);
+    expect(w.panes.size).toBe(before);
+    expect(d.store.roles().lead).toEqual(href("w1:p2"));
     w.stuck = false;
-    expect((await resume())[0]).toBe("RESUMED lead w1:p2");
-    expect(d.store.queued(href("w1:p2"))).toHaveLength(1);
+    expect((await resume())[0]).toMatch(/^RESUMED lead w/);
   });
 
   test("a directory that is gone, or a process table nobody can read, leaves the role down and says so", async () => {
@@ -205,6 +158,6 @@ describe("dori up --resume: whose session, whose pane", () => {
 
   test("a runtime that never answers is an error, and an answer in time is passed on", async () => {
     await expect(answersIn(5, new Promise(() => {}))).rejects.toThrow("no answer in 0.005 s");
-    expect(await answersIn(ANSWER_MS, Promise.resolve("here"))).toBe("here");
+    expect(await answersIn(1_000, Promise.resolve("here"))).toBe("here");
   });
 });
