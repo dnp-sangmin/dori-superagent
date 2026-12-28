@@ -17,7 +17,7 @@ import { refFromText, refText } from "./refs.ts";
 import { groupId } from "./runtime/group.ts";
 import { type CreateSpec, openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
-import { heldBy, leavesPrompt, reopenedAt, sessionRuns, settle } from "./up-pane.ts";
+import { ANSWER_MS, answersIn, heldBy, leavesPrompt, reopenedAt, sessionRuns, settle } from "./up-pane.ts";
 
 const RUNTIME_WAIT_S = 60;
 const RESTARTED =
@@ -25,18 +25,6 @@ const RESTARTED =
   "commands you had are gone: arm them again, then check the lanes.";
 
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-async function answersIn(ms: number, call: Promise<unknown>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1_000} s`)), ms);
-  });
-  try {
-    await Promise.race([call, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /**
  * Right after a boot the runtime may not answer yet. Why it still does not after a minute, or undefined once it does.
@@ -46,7 +34,7 @@ async function unreachable(rt: SessionRuntime, sleep: (ms: number) => Promise<vo
   const end = Date.now() + RUNTIME_WAIT_S * 1_000;
   for (let i = 1; ; i++) {
     try {
-      await answersIn(10_000, rt.list());
+      await answersIn(ANSWER_MS, rt.list());
       return undefined;
     } catch (e) {
       if (i === 1) console.error(`waiting for ${rt.kind}: ${reasonOf(e)}`);

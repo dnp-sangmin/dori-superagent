@@ -6,6 +6,7 @@ import { acquire, release } from "../src/loop-lock.ts";
 import { href } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
 import { hc, idIn, running, setup } from "./up-resume-setup.ts";
+import { ANSWER_MS, answersIn } from "../src/up-pane.ts";
 import { printRoles, upResume } from "../src/up-resume.ts";
 
 describe("dori up --resume: whose session, whose pane", () => {
@@ -200,5 +201,10 @@ describe("dori up --resume: whose session, whose pane", () => {
     if ("nonce" in held) release(d, held.nonce, lock);
     expect((await run()).out).toContain("OPENED lead hc:t1");
     expect(JSON.parse(readFileSync(join(d.store.root, "up.json"), "utf8")).cwd).toBe(d.store.root);
+  });
+
+  test("a runtime that never answers is an error, and an answer in time is passed on", async () => {
+    await expect(answersIn(5, new Promise(() => {}))).rejects.toThrow("no answer in 0.005 s");
+    expect(await answersIn(ANSWER_MS, Promise.resolve("here"))).toBe("here");
   });
 });

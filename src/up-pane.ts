@@ -58,6 +58,23 @@ async function bareShell(d: Deps, ref: SessionRef, probe: Probe): Promise<boolea
 
 const SETTLE_S = 15;
 
+/** How long a runtime gets for an answer: one that hangs would keep every other role down, and the lock held. */
+export const ANSWER_MS = 10_000;
+
+export async function answersIn<T>(ms: number, call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1_000} s`)), ms);
+  });
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const ask = (rt: SessionRuntime, ref: SessionRef): Promise<Probe> => answersIn(ANSWER_MS, rt.probe(ref));
+
 const isRole = (role: Role, { foreground }: Probe): boolean =>
   foreground?.some(({ argv }) => RUNS[role](argv)) === true;
 const isAgent = (role: Role): boolean => role === "lead" || role === "duty";
@@ -75,7 +92,7 @@ export async function settle(
 ): Promise<void> {
   if (ref.runtime !== "herdr") return;
   for (let i = 0, before = false; i < SETTLE_S; i++) {
-    const probe = await rt.probe(ref);
+    const probe = await ask(rt, ref);
     if (isRole(role, probe) || (isAgent(role) && reopened(probe)?.idle)) return;
     const prompt =
       !isAgent(role) &&
@@ -94,7 +111,7 @@ export async function heldBy(
   ref: SessionRef,
   role: Role,
 ): Promise<{ held: Held; cwd: string | undefined }> {
-  const probe = await rt.probe(ref);
+  const probe = await ask(rt, ref);
   const cwd = probe.cwd;
   if (probe.status === "gone") return { held: { by: "nobody" }, cwd };
   if (isRole(role, probe)) return { held: { by: "role" }, cwd };
@@ -112,8 +129,8 @@ export async function reopenedAt(
   id: string,
 ): Promise<{ ref: SessionRef; pid: number | undefined; idle: boolean } | undefined> {
   if (rt.kind !== "herdr") return undefined;
-  for (const { ref } of await rt.list()) {
-    const found = reopened(await rt.probe(ref));
+  for (const { ref } of await answersIn(ANSWER_MS, rt.list())) {
+    const found = reopened(await ask(rt, ref));
     if (found?.session === id) return { ref, pid: found.pid, idle: found.idle };
   }
   return undefined;
@@ -136,9 +153,9 @@ export async function leavesPrompt(
   sleep: (ms: number) => Promise<void>,
 ): Promise<boolean> {
   for (let i = 0; i < 40; i++) {
-    const front = (await rt.probe(ref)).foreground ?? [];
+    const front = (await ask(rt, ref)).foreground ?? [];
     if (front.length > 0 && !front.every(atPrompt)) return true;
     await sleep(250);
   }
-  return !(await rt.probe(ref)).foreground?.length;
+  return !(await ask(rt, ref)).foreground?.length;
 }
