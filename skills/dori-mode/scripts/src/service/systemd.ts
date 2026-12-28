@@ -46,7 +46,6 @@ export function systemdFiles(s: Service, table: string): Record<string, string> 
         : []),
       // By default one process over the memory limit ends the whole unit, its neighbours included.
       "OOMPolicy=continue",
-      ...(s.handsOver ? ["ExitType=cgroup"] : []),
       ...(s.keepChildren ? ["KillMode=process"] : []),
       ...(s.cwd === undefined ? [] : [`WorkingDirectory=${path(s.cwd)}`]),
       ...Object.entries(s.env ?? {}).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`),

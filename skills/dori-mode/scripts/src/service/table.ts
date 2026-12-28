@@ -26,8 +26,6 @@ export type Service = {
   readonly restartSec?: number;
   readonly nice?: number;
   readonly lowIo?: boolean;
-  /** The program can replace itself with a new process, as herdr does in an update: the service lives while any of its processes does. */
-  readonly handsOver?: boolean;
   /** Processes it started stay when it ends. */
   readonly keepChildren?: boolean;
   /** launchd only: `Interactive` for a program a person waits on, and `Aqua` for one that needs the desktop. */
@@ -86,7 +84,6 @@ const FIELDS: Readonly<Record<string, (v: unknown) => boolean>> = {
   nice: (v) => Number.isSafeInteger(v) && (v as number) >= -20 && (v as number) <= 19,
   lowIo: flag,
   keepChildren: flag,
-  handsOver: flag,
   processType: (v) => ["Background", "Standard", "Adaptive", "Interactive"].includes(v as string),
   session: (v) => v === "Aqua",
 };
@@ -115,8 +112,6 @@ export function parseServices(value: unknown): Service[] {
     }
     const service = entry as unknown as Service;
     if (typeof service.when === "object" && "at" in service.when) service.when.at.forEach(parseClock);
-    if (service.handsOver && typeof service.when === "object")
-      throw new ServiceError(`${where}: "handsOver" is for "always" and "login" only`);
     if (names.has(service.name)) throw new ServiceError(`${where}: named twice`);
     names.add(service.name);
     return service;

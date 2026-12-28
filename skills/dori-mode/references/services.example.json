@@ -1,15 +1,5 @@
 [
   {
-    "name": "herdr.server",
-    "run": ["~/.local/bin/herdr", "server"],
-    "when": "always",
-    "restartSec": 10,
-    "handsOver": true,
-    "env": {
-      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    }
-  },
-  {
     "name": "dori.restore",
     "run": ["~/.bun/bin/dori", "restore"],
     "when": "login",
