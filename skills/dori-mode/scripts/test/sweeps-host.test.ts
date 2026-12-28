@@ -62,6 +62,25 @@ test("on Linux the host guard reads free memory from /proc/meminfo when memory_p
   expect(s.memFreePct).toBe(25);
 });
 
+test.each([
+  ["half of it free", "SwapTotal:       4194304 kB\nSwapFree:        2097152 kB\n", "swap free 2.0 GB"],
+  ["a full swap", "SwapTotal:       4194304 kB\nSwapFree:              0 kB\n", "swap free 0.0 GB"],
+  ["a machine without swap", "SwapTotal:             0 kB\nSwapFree:              0 kB\n", "swap free none"],
+  ["no swap lines", "", "swap free unknown"],
+])("on Linux the guard's clear line tells free swap: %s", async (_, swap, told) => {
+  const s = await sampleHost(linuxHost(`MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n${swap}`), FLOOR);
+  const t = { loadAlert: 150, loadOk: 80, memFreeMinPct: 20, diskFreeMinGb: 0, panesMax: 0 };
+  expect(guardTick(s, t, { alerting: true })[0]).toEndWith(told);
+});
+
+test("on macOS free swap still comes from sysctl", async () => {
+  const mac: Runner = async (argv) =>
+    argv[2] === "vm.swapusage"
+      ? { code: 0, out: "total = 3072.00M  used = 1024.00M  free = 2048.00M  (encrypted)", err: "" }
+      : { code: 1, out: "", err: "" };
+  expect((await sampleHost(mac, FLOOR)).swapFreeGb).toBe(2);
+});
+
 test("free memory is not rounded, so 27.6% does not pass as 28%", async () => {
   const s = await sampleHost(linuxHost("MemTotal:       10000000 kB\nMemAvailable:    2760000 kB\n"), FLOOR);
   expect(s.memFreePct).toBeCloseTo(27.6, 5);

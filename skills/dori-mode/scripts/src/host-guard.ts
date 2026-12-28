@@ -5,11 +5,14 @@ import type { GuardThresholds } from "./config.ts";
 import { type ChosenRuntimes, type Runner, runtimesFor } from "./run.ts";
 import { listSessions } from "./sessions.ts";
 
+/** Free swap in GB, or why there is no number: the machine has no swap, or it could not be read. */
+type SwapFree = number | "none" | "unknown";
+
 export type HostSample = {
   readonly load1: number;
   readonly memFreePct: number;
   readonly diskFreeGb: number;
-  readonly swapFreeGb: number;
+  readonly swapFreeGb: SwapFree;
   readonly panes: number;
 };
 
@@ -58,6 +61,17 @@ export const sampleLoadMemory = async (run: Runner, floorPct: number): Promise<L
   return { load1, memFreePct: memKnown ? memRead : 100, loadKnown, memKnown, memTotalGb };
 };
 
+const sampleSwap = async (run: Runner): Promise<SwapFree> => {
+  const mac = /free = ([\d.]+)M/.exec((await run(["sysctl", "-n", "vm.swapusage"])).out)?.[1];
+  if (mac !== undefined) return num(mac, 0) / 1024;
+  const meminfo = (await run(["cat", "/proc/meminfo"])).out;
+  const [total, free] = ["SwapTotal", "SwapFree"].map(
+    (key) => new RegExp(`^${key}:\\s*(\\d+) kB`, "m").exec(meminfo)?.[1],
+  );
+  if (total === undefined || free === undefined) return "unknown";
+  return total === "0" ? "none" : Number(free) / 1_048_576;
+};
+
 export const sampleHost = async (
   run: Runner,
   floorPct: number,
@@ -67,8 +81,7 @@ export const sampleHost = async (
   const { load1, memFreePct } = await sampleLoadMemory(run, floorPct);
   const df = await run(["df", "-k", dataPath]);
   const diskFreeGb = num(df.out.split("\n").at(-1)?.trim().split(/\s+/)[3], 0) / 1_048_576;
-  const swap = await run(["sysctl", "-n", "vm.swapusage"]);
-  const swapFreeGb = num(/free = ([\d.]+)M/.exec(swap.out)?.[1], 0) / 1024;
+  const swapFreeGb = await sampleSwap(run);
   // A failed session list (no runtime, a refused call) is -1, never 0: an unknown count must not pass the guard.
   const panes = await listSessions(rts).then(
     (sessions) => sessions.length,
@@ -97,7 +110,7 @@ export const guardTick = (s: HostSample, t: GuardThresholds, state: GuardState):
     out.push(
       alerting
         ? `HOST_GUARD ALERT ${reasons.join(" | ")}`
-        : `HOST_GUARD CLEAR load ${s.load1.toFixed(0)}, memory free ${+s.memFreePct.toFixed(1)}%, disk free ${s.diskFreeGb.toFixed(0)} GB, swap free ${s.swapFreeGb.toFixed(1)} GB`,
+        : `HOST_GUARD CLEAR load ${s.load1.toFixed(0)}, memory free ${+s.memFreePct.toFixed(1)}%, disk free ${s.diskFreeGb.toFixed(0)} GB, swap free ${typeof s.swapFreeGb === "number" ? `${s.swapFreeGb.toFixed(1)} GB` : s.swapFreeGb}`,
     );
     state.alerting = alerting;
   }
