@@ -65,8 +65,11 @@ export const pauseLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   if (goal !== "confirmed")
     return { lane, lines: [`PAUSE_UNVERIFIED ${lane.key} /goal pause ${goal}; lane left ${status}`], code: 3 };
   const at = new Date(deps.clock.now()).toISOString();
-  const paused = withStatus(lane, "paused", note, at, {
-    pausedFrom: status,
+  const current = (await deps.registry.read(lane.key)) ?? lane;
+  if (!PAUSABLE.has(statusOf(current)))
+    return { lane: current, lines: [`NOT_PAUSED ${lane.key} is ${statusOf(current)}, not working`], code: 2 };
+  const paused = withStatus(current, "paused", note, at, {
+    pausedFrom: statusOf(current),
     pausedSeenWorking: undefined,
     lastFreshnessNote: undefined,
   });
@@ -92,7 +95,10 @@ export const resumeLane = async (deps: FlowDeps, lane: Lane, note: string): Prom
     return { lane, lines: [`RESUME_UNVERIFIED ${lane.key} /goal resume ${goal}; lane left paused`], code: 3 };
   const now = deps.clock.now();
   // Quiet time starts again at the resume: a long pause must not turn into an instant nudge.
-  const resumed = withStatus(lane, beforePause(lane), note, new Date(now).toISOString(), {
+  const current = (await deps.registry.read(lane.key)) ?? lane;
+  if (statusOf(current) !== "paused")
+    return { lane: current, lines: [`NOT_RESUMED ${lane.key} is ${statusOf(current)}, not paused`], code: 2 };
+  const resumed = withStatus(current, beforePause(current), note, new Date(now).toISOString(), {
     lastReplyAt: now,
     pausedFrom: undefined,
     pausedSeenWorking: undefined,

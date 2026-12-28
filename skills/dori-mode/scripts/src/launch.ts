@@ -137,23 +137,25 @@ export const launchLane = async (
   const group = deps.config.laneWorkspace || undefined;
   let hosted: boolean;
   let ref: SessionRef;
+  let lane: Lane;
   let scope: LaneScope | undefined;
   try {
     hosted = AGENT_SESSION_KINDS.has(rts.lane.kind);
     // #197: the state dir may come from the config file, so the lane gets it absolute (DORI_CONFIG: laneLaunchEnv).
     const env = hosted ? {} : { ...laneEnv(), DORI_STATE_DIR: resolve(deps.config.stateDir) };
-    const spec = { name: input.key, role: "lane", container: "tab", cwd, env, model } as const;
     scope = await startSlice(deps, input.key, warnings);
+    if (scope) Object.assign(env, scope.env);
+    const spec = { name: input.key, role: "lane", container: "tab", cwd, env, model } as const;
     ref = await rts.lane.create(group === undefined ? spec : { ...spec, group });
+    // Register before the agent starts, or a fast lane's first report is lost.
+    lane = { ...draft, ...sessionFields(ref), ...(scope ? { slice: scope.slice } : {}) };
+    await deps.registry.write(lane);
   } catch (e) {
     if (!scope && e instanceof LaunchError) throw e;
     const cleanup = scope ? `; ${await stopSlice(deps.run, scope.slice.unit)}` : "";
     throw new LaunchError(`session create failed: ${e instanceof Error ? e.message : String(e)}${cleanup}`);
   }
   const pane = ref.id;
-  // Registered before the agent starts: dori report refuses an unknown key, so a fast lane's first report would be lost.
-  const lane: Lane = { ...draft, ...sessionFields(ref), ...(scope ? { slice: scope.slice } : {}) };
-  await deps.registry.write(lane);
   // The launch is an activity record, not a report: it starts the journal (so the screen is watched for a stall) but is
   // never posted to the thread as if the agent had reported.
   new Reports(deps.config.stateDir).append({

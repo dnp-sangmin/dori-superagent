@@ -47,13 +47,13 @@ Add `"laneScope": { "memoryMaxGb": 8, "cpuWeight": 100 }` to the config to limit
 
 Start `agentCommand` with an executable, not a shell alias, function or assignment. For variables use `["env", "FOO=bar", "omo", "{prompt}"]`. On unattended hosts run `loginctl enable-linger` as the lane user so the user manager stays up after logout.
 
-The slice limits persist across reboots. Close and failed launches remove the lane's settings after stopping its slice. The shared 85% cap stays in place.
+The slice limits persist across reboots. Close and rollback remove the settings once the slice stops. If a stop fails and the slice may still be running, the limits stay in place. An agent that fails to start after registration keeps its settings until the lane closes. The shared 85% cap stays in place.
 
 Each agent runs in a scope inside its own slice. When available, `choom` sets the agent's OOM score adjustment to 500 so the kernel prefers it over the terminal server. Keep shared services outside the slice. Close stops the slice and checks the terminal's process tree for surviving workers. Workers that leave both can escape cleanup.
 
 When the kernel kills a process, the agent may survive. `dori watch` prints `LANE_OOM` and records the reason once. It does not stop or restart the lane.
 
-Without this setting nothing changes. On macOS, with a shared `omo-host`, or without systemd user scopes, launch warns and uses the original command. If systemd accepts scopes but rejects the limits, launch fails.
+Without this setting nothing changes. On macOS, with a shared `omo-host`, or without systemd user scopes, launch warns and uses the original command. Launch fails if the scope probe times out or systemd rejects the limits.
 
 ## The registry
 

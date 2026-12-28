@@ -150,11 +150,13 @@ const scoped = async (choom: boolean, failure = "") => {
   const run: Runner = async (argv) => {
     const ok = (out = "") => ({ code: 0, out, err: "" });
     if (argv[0] === "systemd-run") {
+      if (failure === "probe") return { code: 124, out: "", err: "manager busy" };
       if (failure === "policy" && argv.includes("OOMPolicy=continue"))
         return { code: 1, out: "", err: "Unknown assignment: OOMPolicy" };
       return ok(choom ? "/usr/bin/choom" : "");
     }
     if (argv[0] === "systemctl") {
+      if (argv.includes("--property=ActiveState")) return ok("ActiveState=inactive\nLoadState=loaded");
       if (argv.includes("stop")) return { code: 1, out: "", err: "rollback failed" };
       if (argv.includes("revert")) return { code: 1, out: "", err: "revert failed" };
       if (failure === "start" && argv.includes("start")) return { code: 124, out: "", err: "timeout" };
@@ -170,7 +172,12 @@ const scoped = async (choom: boolean, failure = "") => {
       return { code: 1, out: "", err: "terminal unavailable" };
     return base.run(argv);
   };
-  const deps = { ...base, run, cgroupRoot: state.dir };
+  const env = { XDG_RUNTIME_DIR: state.dir, DBUS_SESSION_BUS_ADDRESS: `unix:path=${state.dir}/bus` };
+  const deps = { ...base, run, env, cgroupRoot: state.dir };
+  if (failure === "register")
+    base.registry.write = async () => {
+      throw new Error("registration failed");
+    };
   await launchLane(deps, input);
   return { world, properties, lane: await base.registry.read(input.key) };
 };
@@ -190,6 +197,9 @@ for (const choom of [true, false]) {
       ["systemctl", "--user", "set-property", unit, "MemoryMax=268435456", "MemorySwapMax=0", "CPUWeight=80"],
     ]);
     const agent = choom ? "choom -n 500 -- agent" : "agent";
+    const create = world.calls.find((args) => args[0] === "hc" && args.includes("run"));
+    expect(create).toContain(`XDG_RUNTIME_DIR=${state.dir}`);
+    expect(create).toContain(`DBUS_SESSION_BUS_ADDRESS=unix:path=${state.dir}/bus`);
     expect(hcSent(world)).toEqual([
       `systemd-run --user --scope --quiet --collect --slice=${unit} -p TimeoutStopSec=10s -p OOMPolicy=continue -- ${agent} 'two words'`,
     ]);
@@ -203,10 +213,14 @@ test.if(process.platform === "linux")("a rejected OOMPolicy keeps the scope and 
   ]);
 });
 
-for (const failure of ["start", "create"]) {
+test.if(process.platform === "linux")("a timed out scope probe refuses an unlimited launch", async () => {
+  await expect(scoped(false, "probe")).rejects.toThrow(/timed out.*manager busy/);
+});
+
+for (const failure of ["start", "create", "register"]) {
   test.if(process.platform === "linux")(`launch reports cleanup when ${failure} fails`, async () => {
     await expect(scoped(false, failure)).rejects.toThrow(
-      /(timeout|terminal unavailable).*rollback failed.*revert failed/,
+      /(timeout|terminal unavailable|registration failed).*rollback failed.*revert failed/,
     );
   });
 }
@@ -218,6 +232,7 @@ test.if(process.platform === "linux")("a lane closes when its terminal and its s
   const slice = { unit: "dori-lanes-abc.slice", events: join(state.dir, "memory.events") };
   const run: Runner = async (argv) => {
     if (argv.includes("stop")) return { code: 5, out: "", err: "Unit not loaded." };
+    if (argv.includes("show")) return { code: 0, out: "LoadState=not-found", err: "" };
     if (argv.includes("revert")) return { code: 0, out: "", err: "" };
     return base.run(argv);
   };

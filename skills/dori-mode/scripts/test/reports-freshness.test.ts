@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { freshnessTick } from "../src/freshness.ts";
-import { watchTick } from "../src/done-flow.ts";
+import { closeLane, watchTick } from "../src/done-flow.ts";
 import type { Runner } from "../src/run.ts";
 import { Reports } from "../src/reports.ts";
 import type { Lane } from "../src/registry.ts";
@@ -32,6 +32,21 @@ beforeEach(() => {
 });
 
 afterEach(() => state.done());
+
+test("a reply hook that closes the lane leaves the closed record untouched", async () => {
+  const deps = depsFor(newWorld(), fakeClock(T0 + 21 * MIN), state.dir, { hooks: { threadReply: ["notify"] } });
+  const target = { ...lane, done: "merged acme/app#1" };
+  await deps.registry.write(target);
+  reports.report(lane.key, "blocker", "waiting", T0);
+  const run: Runner = async (argv) => {
+    if (argv[0] === "notify") await closeLane(deps, target, "finished");
+    return deps.run(argv);
+  };
+  await freshnessTick({ ...deps, run }, "/home/test");
+  const closed = await deps.registry.read(lane.key);
+  expect(closed?.status).toBe("closed");
+  expect(closed?.lastAutoReplyAt).toBeUndefined();
+});
 
 test.if(process.platform === "linux")("a post keeps the OOM reason recorded while its hook runs", async () => {
   const now = T0 + 21 * MIN;
