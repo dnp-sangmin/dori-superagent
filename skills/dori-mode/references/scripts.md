@@ -92,7 +92,7 @@ Runs the services of `services.json` (beside `config.json`; `services.example.js
 |---|---|
 | `"always"` | kept alive; started again `restartSec` (10) seconds after it ends |
 | `"login"` | once at login, or at boot on Linux with lingering on |
-| `{"every": 300}` | every 300 seconds |
+| `{"every": 300}` | every 300 seconds; systemd also runs it once at the install |
 | `{"at": ["06:00", "Mon 05:10"]}` | at these times, in the machine's zone; under systemd in the zone of `env.TZ` when it is set, which launchd cannot do and refuses. systemd runs a missed one at the next boot, and one that a changed or reinstalled schedule counts as missed at once; launchd after a sleep |
 | `{"queue": ["~/jobs/queue"]}` | when the folder is not empty; the job empties it |
 
