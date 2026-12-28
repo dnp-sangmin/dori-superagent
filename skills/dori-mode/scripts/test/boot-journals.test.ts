@@ -64,6 +64,16 @@ test("a corrupt journal is reported for its lane and does not stop the check", a
   expect(result.exitCode).toBe(1);
 });
 
+test("a runtime or an agent that is not on PATH is named and fails the check", async () => {
+  const deps = bootDeps(newWorld());
+  const has = (...programs: string[]) => bootCheck({ ...deps, onPath: (p) => programs.includes(p) });
+  const bare = await has("herdr");
+  expect(bare.lines.filter((l) => l.startsWith("MISSING"))).toEqual(["MISSING omo: not on PATH, so no lane can start"]);
+  expect(bare.exitCode).toBe(1);
+  expect((await has("omo")).lines).toContain("MISSING herdr: not on PATH, so no lane can start");
+  expect((await has("omo", "herdr")).exitCode).toBe(0);
+});
+
 test("the launch's activity record is not a report: a lane that never reported reads NO-REPORT", async () => {
   // Given a launched lane whose journal holds only the harness's launch activity.
   const world = newWorld();
