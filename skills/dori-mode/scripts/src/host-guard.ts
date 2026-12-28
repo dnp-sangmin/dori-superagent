@@ -38,7 +38,8 @@ const readCgroup = async (run: Runner): Promise<ReadonlyMap<string, string>> => 
   return new Map(files.map((path) => [path, contentOf(path)]));
 };
 
-export const sampleLoadMemory = async (run: Runner): Promise<LoadMemory> => {
+/** `floorPct` is the share of free memory the caller stops at: it picks the level to report (usableMemory). */
+export const sampleLoadMemory = async (run: Runner, floorPct = 0): Promise<LoadMemory> => {
   const load = await run(["sysctl", "-n", "vm.loadavg"]);
   const loadLinux = load.code === 0 ? null : await run(["cat", "/proc/loadavg"]);
   const loadText =
@@ -49,7 +50,7 @@ export const sampleLoadMemory = async (run: Runner): Promise<LoadMemory> => {
   const load1 = loadKnown ? loadRead : 0;
   const mp = await run(["memory_pressure", "-Q"]);
   const cgroup = mp.code === 0 ? null : await readCgroup(run);
-  const memory = cgroup ? usableMemory((await run(["cat", "/proc/meminfo"])).out, cgroup) : undefined;
+  const memory = cgroup ? usableMemory((await run(["cat", "/proc/meminfo"])).out, cgroup, floorPct) : undefined;
   const pressure = mp.code === 0 ? /free percentage: (\d+)%/.exec(mp.out)?.[1] : undefined;
   const memRead = mp.code === 0 ? Number(pressure) : memory ? (memory.freeGb / memory.totalGb) * 100 : Number.NaN;
   const memKnown = Number.isFinite(memRead);
@@ -61,8 +62,9 @@ export const sampleHost = async (
   run: Runner,
   dataPath = "/",
   rts: ChosenRuntimes = runtimesFor({}, process.env, run),
+  floorPct = 0,
 ): Promise<HostSample> => {
-  const { load1, memFreePct } = await sampleLoadMemory(run);
+  const { load1, memFreePct } = await sampleLoadMemory(run, floorPct);
   const df = await run(["df", "-k", dataPath]);
   const diskFreeGb = num(df.out.split("\n").at(-1)?.trim().split(/\s+/)[3], 0) / 1_048_576;
   const swap = await run(["sysctl", "-n", "vm.swapusage"]);

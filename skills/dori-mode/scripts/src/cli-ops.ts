@@ -2,6 +2,7 @@
 import { dirname, join } from "node:path";
 import { bootCheck, envSlackCheck } from "./boot.ts";
 import { type Command, die, every, slackAuth } from "./cli-context.ts";
+import type { GuardThresholds } from "./config.ts";
 import { deadPaneTick, newDeadPaneState } from "./dead-panes.ts";
 import { watchTick } from "./done-flow.ts";
 import { freshnessTick } from "./freshness.ts";
@@ -63,6 +64,8 @@ const verifyPrCommand: Command = async ({ key, positionals, opt, config }) => {
   process.exit(result.ok ? 0 : 2);
 };
 
+const sample = (guard: GuardThresholds) => sampleHost(run, undefined, undefined, guard.memFreeMinPct);
+
 const heavy: Command = async ({ rest, config }) => {
   const deps: SlotDeps = {
     dir: `${config.stateDir}/heavy`,
@@ -75,7 +78,7 @@ const heavy: Command = async ({ rest, config }) => {
     },
     clock: realClock,
     host: async (): Promise<HeavyHost> => {
-      const s = await sampleLoadMemory(run);
+      const s = await sampleLoadMemory(run, config.guard.memFreeMinPct);
       return {
         load1: s.loadKnown ? s.load1 : Number.NaN,
         memFreePct: s.memKnown ? s.memFreePct : Number.NaN,
@@ -140,12 +143,12 @@ export const opsCommands: Readonly<Record<string, Command>> = {
     const minutes = loopMinutes();
     console.log("HOST_GUARD_READY");
     await every(minutes, async () => {
-      for (const line of guardTick(await sampleHost(run), config.guard, state)) console.log(line);
+      for (const line of guardTick(await sample(config.guard), config.guard, state)) console.log(line);
     });
   },
   heavy,
   "can-launch": async ({ config }) => {
-    const v = canLaunch(await sampleHost(run), config.guard);
+    const v = canLaunch(await sample(config.guard), config.guard);
     console.log(v.ok ? "CAN_LAUNCH" : `HOLD ${v.reasons.join(" | ")}`);
     process.exit(v.ok ? 0 : 4);
   },

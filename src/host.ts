@@ -25,14 +25,22 @@ export const cgroupMemoryFiles = (selfCgroup: string): string[] => {
  * The memory this process may still use: the machine's, or a cgroup's where its limit leaves less (a container, a
  * systemd MemoryMax). The kernel kills inside a full cgroup however much the machine has. File cache and reclaimable
  * slab count as free, as they do in MemAvailable.
+ *
+ * Callers stop at a share of the total (`floorPct`), so the level with the least room above that share decides: a small
+ * roomy container must not hide a machine that is almost full, nor a large machine a full container.
  */
-export const usableMemory = (meminfo: string, cgroup: ReadonlyMap<string, string>): Memory | undefined => {
+export const usableMemory = (
+  meminfo: string,
+  cgroup: ReadonlyMap<string, string>,
+  floorPct: number,
+): Memory | undefined => {
   const bytes = (text: string | undefined): number => (/^\d+$/.test(text?.trim() ?? "") ? Number(text) : Number.NaN);
   const field = (text: string | undefined, key: string): number =>
     Number(new RegExp(`^${key}:?\\s+(\\d+)`, "m").exec(text ?? "")?.[1] ?? Number.NaN);
   const total = field(meminfo, "MemTotal");
   const available = field(meminfo, "MemAvailable");
   if (!(total > 0) || Number.isNaN(available)) return undefined;
+  const room = (m: Memory): number => m.freeGb - (floorPct / 100) * m.totalGb;
   let least: Memory = { totalGb: total / KB_PER_GB, freeGb: available / KB_PER_GB };
   for (const [path, limit] of cgroup) {
     if (!path.endsWith("/memory.max")) continue;
@@ -40,10 +48,10 @@ export const usableMemory = (meminfo: string, cgroup: ReadonlyMap<string, string
     const stat = cgroup.get(`${dir}stat`);
     const cache = ["active_file", "inactive_file", "slab_reclaimable"].map((key) => field(stat, key) || 0);
     const used = bytes(cgroup.get(`${dir}current`)) - cache.reduce((sum, part) => sum + part, 0);
-    // No limit reads "max", which is not a number and so never less than what the machine has.
+    // No limit reads "max", which is not a number and so never the least.
     const max = bytes(limit);
-    const freeGb = Math.max(0, max - used) / BYTES_PER_GB;
-    if (freeGb < least.freeGb) least = { totalGb: max / BYTES_PER_GB, freeGb };
+    const level = { totalGb: max / BYTES_PER_GB, freeGb: Math.max(0, max - used) / BYTES_PER_GB };
+    if (room(level) < room(least)) least = level;
   }
   return least;
 };
@@ -56,10 +64,13 @@ const readText = (path: string): string | undefined => {
   }
 };
 
-const machineFreePct = (): number => {
-  const files = cgroupMemoryFiles(readText("/proc/self/cgroup") ?? "");
-  const cgroup = new Map(files.map((path): [string, string] => [path, readText(path) ?? ""]));
-  const memory = usableMemory(readText("/proc/meminfo") ?? "", cgroup);
+/** The hourly loop starts nothing below this share of free memory. */
+export const MEM_FREE_MIN_PCT = 10;
+
+export const machineFreePct = (read: (path: string) => string | undefined = readText): number => {
+  const files = cgroupMemoryFiles(read("/proc/self/cgroup") ?? "");
+  const cgroup = new Map(files.map((path): [string, string] => [path, read(path) ?? ""]));
+  const memory = usableMemory(read("/proc/meminfo") ?? "", cgroup, MEM_FREE_MIN_PCT);
   return Math.round((memory ? memory.freeGb / memory.totalGb : freemem() / totalmem()) * 100);
 };
 
