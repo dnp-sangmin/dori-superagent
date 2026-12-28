@@ -106,6 +106,7 @@ type HerdrPane = {
   cmd?: string;
   status?: string;
   /** Named as an agent by herdr, with no process. */ remembered?: boolean;
+  screen?: string;
 };
 /** herdr after its server restarted: the same pane ids, and in them what herdr itself put there. */
 export const herdr = (w: RestoreWorld, panes: HerdrPane[], slow = { start: false }) => {
@@ -140,6 +141,7 @@ export const herdr = (w: RestoreWorld, panes: HerdrPane[], slow = { start: false
     if (noun === "pane" && verb === "list") return ok({ panes: panes.map(shown) });
     if (!pane) return { code: 1, out: "", err: "pane_not_found" };
     if (verb === "get") return ok({ pane: shown(pane) });
+    if (verb === "read") return { code: 0, out: pane.screen ?? "", err: "" };
     if (verb === "close") panes.splice(panes.indexOf(pane), 1);
     if (verb === "run") pane.cmd = argv[4] ?? "";
     if (verb === "prompt") pane.status = "working";

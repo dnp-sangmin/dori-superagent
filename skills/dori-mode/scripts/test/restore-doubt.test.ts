@@ -142,3 +142,22 @@ test("a bare omo is known by a session file whose folder has a space in its name
   expect(r.lines).toEqual(["WOKEN lane-1 herdr:w1:p51"]);
   expect(done(w, "close")).toEqual(["w1:p1"]);
 });
+
+test("an hc terminal a cut-off run left at its shell is closed when the lane is opened again", async () => {
+  w.world.terminals["t71"] = hcTerm({
+    status: null,
+    foreground: { name: "zsh", argv: ["zsh"], pid: 900 },
+    labels: { "dori.role": "lane", "dori.lane": "lane-1" },
+  });
+  await w.register(lane(1));
+  const r = await restoreLanes(w.deps());
+  expect(r.exitCode).toBe(0);
+  expect(plain(r.lines)).toEqual(["WOKEN lane-1"]);
+  expect(Object.keys(w.world.terminals)).toHaveLength(1);
+});
+
+test("a session written down as the path of its file is the same session", async () => {
+  await w.register(lane(1, { session: sessionPath(1), sessionVia: "argv" }));
+  expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t1"]);
+  expect(w.starts()[0]).toEndWith(`--session ${sid(1)}`);
+});

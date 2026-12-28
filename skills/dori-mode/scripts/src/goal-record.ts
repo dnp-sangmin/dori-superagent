@@ -103,6 +103,9 @@ export const goalStatus = (sessionsDir: string, cwd: string, id: string): string
   }
 };
 
+/** What dori itself sends under the lead's name: a wake after a restart, a nudge for silence, the receipt of a done claim. */
+const AUTOMATIC = /^\s*\[LEAD\] (?:\(restore |your work thread has had no update|done claim recorded)/;
+
 /** Whether the lead (a message that starts with `[LEAD]` or `[...-lead]`) spoke to the session after `since`. */
 export const leadSpokeSince = (sessionsDir: string, cwd: string, id: string, since: number): boolean => {
   const dir = sessionDirFor(sessionsDir, cwd);
@@ -113,7 +116,8 @@ export const leadSpokeSince = (sessionsDir: string, cwd: string, id: string, sin
     .some((line) => {
       if (!line.includes("lead]") && !line.includes("LEAD]")) return false;
       const at = Date.parse(/"timestamp":"([^"]+)"/.exec(line)?.[1] ?? "");
-      return at > since && /^\s*\[(?:[\w-]+-)?lead\]/i.test(firstUserText(line));
+      const said = firstUserText(line);
+      return at > since && /^\s*\[(?:[\w-]+-)?lead\]/i.test(said) && !AUTOMATIC.test(said);
     });
 };
 

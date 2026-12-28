@@ -92,3 +92,12 @@ test("a bare omo that starts a turn after the plan was made is not closed", asyn
   expect(r.lines[0]).toStartWith("FAILED lane-1 BARE in herdr:w1:p1 and working");
   expect(done(w, "close")).not.toContain("w1:p1");
 });
+
+test("a bare omo that herdr calls working only for its live monitors is opened again: its screen shows it idle", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const rule = "─".repeat(40);
+  const cmd = `/x/omo --session ${sessionPath(1)}`;
+  const idle = `all done\n${rule}\n❯\n${rule}\n~/work\n`;
+  const r = await restoreLanes(herdr(w, [{ id: "w1:p1", cmd, status: "working", screen: idle }]));
+  expect(r).toEqual({ exitCode: 0, lines: ["WOKEN lane-1 herdr:w1:p51"] });
+});

@@ -1,7 +1,7 @@
 import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { statusOf } from "./registry.ts";
-import { CLOSABLE, type Found, installed, isBare } from "./restore-plan.ts";
+import { CLOSABLE, type Found, hcLabels, installed, isBare } from "./restore-plan.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { procTable, resolveSession } from "./session-id.ts";
 
@@ -34,6 +34,13 @@ export const clearOld = async (
   });
   const bare = hit.id === session && isBare(old, table, hit.pid);
   if (hit.id === session && !bare) throw new Error(`its session runs in ${formatRef(old)} by now; left alone`);
+  // Left by a run that was cut off before it started the agent: labelled as this lane's, with only the shell in it.
+  const leftover =
+    old.runtime === "hc" &&
+    seen.shellInFront &&
+    seen.foreground !== undefined &&
+    (await hcLabels({ run }, old))["dori.lane"] === lane.key;
+  if (leftover) return rts.for(old).close(old);
   const others = (await registry.scan()).lanes.some(
     (l) => l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(old),
   );

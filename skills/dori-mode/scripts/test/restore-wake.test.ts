@@ -100,7 +100,7 @@ test("a lane whose question or done claim was answered is woken like any other",
   ] as const)
     reports.report(key, kind, "said", asked);
   w.sessionFile(1, "[linux-lead] take A", "2026-01-01T11:45:00.000Z");
-  w.sessionFile(3, "[LEAD] an older word", "2026-01-01T11:35:00.000Z");
+  w.sessionFile(3, "[LEAD] your work thread has had no update for 40 min.", "2026-01-01T11:55:00.000Z");
   expect(plain((await restoreLanes(w.deps())).lines)).toEqual([
     "REOPENED lane-3 blocked, so not woken",
     "WOKEN lane-1",

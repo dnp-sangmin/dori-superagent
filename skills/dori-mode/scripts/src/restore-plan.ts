@@ -29,6 +29,8 @@ export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | un
   ref.runtime === "herdr" &&
   /(?:^|\/)omo --session .+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
 
+const LAUNCHING_MS = 3 * 60_000;
+
 /** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
 export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
 
@@ -94,7 +96,8 @@ export const planRestore = async (
    * so it counts when a process proved it or its first message names this lane, and never when two lanes hold it.
    */
   const sessionFor = (lane: Lane): string | undefined => {
-    const recorded = lane.session || undefined;
+    // Before a session was read out of its file's path, sync wrote the path down.
+    const recorded = (/_([0-9a-f-]{36})\.jsonl$/.exec(lane.session ?? "")?.[1] ?? lane.session) || undefined;
     const shared = lanes.some((l) => l.key !== lane.key && statusOf(l) !== "closed" && l.session === recorded);
     const proved = lane.sessionVia === "argv" || lane.sessionVia === "child-env";
     if (recorded && ((proved && !shared) || sessionNamesLane(config.sessionsDir, cwdOf(lane), recorded, lane.key)))
@@ -140,11 +143,13 @@ export const planRestore = async (
     }
     const hit: SessionHit = reused ? { id: "", via: "none" } : await resolveIn(old, lane);
     if (session && hit.id === session && isBare(old, table, hit.pid)) {
-      if (!CLOSABLE.has(agent ?? "")) {
+      // By the probe, which looks at the screen: herdr calls an omo with live monitors `working` between turns too.
+      const doing = agent === undefined ? undefined : (await rts.for(old).probe(old)).status;
+      if (!CLOSABLE.has(doing ?? "")) {
         // Often only for a moment: herdr shows an agent it has just started as working, or not at all.
         unsettled = true;
         fail(
-          `BARE ${lane.key} ${formatRef(old)} runs without the lane's flags and is ${agent ?? "not made out"}; left alone`,
+          `BARE ${lane.key} ${formatRef(old)} runs without the lane's flags and is ${doing ?? "not made out"}; left alone`,
         );
       } else if (dryRun)
         lines.push(`WOULD_OPEN ${lane.key} session=${session} in place of the bare omo in ${formatRef(old)}`);
@@ -191,6 +196,8 @@ export const planRestore = async (
     // Opened by a run that was cut off right after: its shell may be about to start omo, so look again for a while.
     const step = journal.of(lane.key, old);
     if (!reused && step && !step.woken && (await rts.for(old).probe(old)).status !== "gone") unsettled = true;
+    // `dori launch` writes the lane down before its agent shows.
+    if (deps.clock.now() - Date.parse(lane.openedAt) < LAUNCHING_MS) unsettled = true;
     const elsewhere = runningAs(table, lane, session);
     if (elsewhere)
       fail(`ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, not in ${formatRef(old)}; left alone`);

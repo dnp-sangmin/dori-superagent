@@ -121,11 +121,12 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     // Making the terminal and closing the old one take a while; what was done to the lane meanwhile counts.
     let latest: Lane;
     try {
-      await clearOld(deps, rts, found);
-      latest = await current(found);
+      // hc may have given the new terminal the very id the lane had before the restart: then there is no old one.
+      if (formatRef(ref) !== formatRef(found.ref)) await clearOld(deps, rts, found);
       // Minutes may lie between the plan and this batch, and a person may have opened the session by hand.
-      const other = runningAs(await procTable(deps.run), latest, session);
+      const other = runningAs(await procTable(deps.run), lane, session);
       if (other) throw new Error(`ELSEWHERE by now, as pid ${other.pid}; left alone`);
+      latest = await current(found);
     } catch (e) {
       await runtime.close(ref, "container");
       throw e;
@@ -189,7 +190,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     // Sent before without a receipt: the session itself says whether it arrived, and a working agent may still hold it.
     if (step.waking) {
       if (arrived()) return woken(" by an earlier run");
-      if ((await statusLookup(rts, ref)).status === "working")
+      if ((await rts.for(ref).probe(ref)).status === "working")
         return fail(`NOT_CONFIRMED ${lane.key} ${at} was sent the text and is working; not sent again`);
     }
     // Nothing but this command reopens a goal that was paused or blocked when the machine went down.
