@@ -1,6 +1,6 @@
 /**
  * dori restore: after the machine or herdr went down, open every open herdr lane again with its own command, in its
- * own session. What is alive, or not surely the lane's, is left as it is and named. It sends no text to any session.
+ * own session. What is alive, or not surely the lane's, is left as it is and named. A lane that did not wait for anyone is told to go on.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -67,12 +67,11 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
     plan = await planRestore(deps, options);
   }
   const { lines } = plan;
-  const opened: string[] = [];
   const open = async (found: Found): Promise<void> => {
     const { key } = found.lane;
     try {
       const runtime = rts.for(found.ref);
-      const ref = await openLane(deps, runtime, found);
+      const { ref, silent } = await openLane(deps, runtime, found);
       const problem = await notUp(deps, ref);
       // Closed while its agent was starting: a close that had read the old record never saw this terminal.
       const now = await deps.registry.read(key);
@@ -80,20 +79,12 @@ const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<
         await runtime.close(ref, "container");
         lines.push(`LEFT ${key}: was closed meanwhile`);
       } else if (problem) lines.push(`LEFT ${key}: ${problem}`);
-      else {
-        const paused = now && statusOf(now) === "paused";
-        if (!paused) opened.push(key);
-        lines.push(`OPENED ${key} ${formatRef(ref)}${paused ? ", still paused: dori resume ends that" : ""}`);
-      }
+      else lines.push(`OPENED ${key} ${formatRef(ref)}${silent ? `, not told to go on: ${silent}` : ""}`);
     } catch (e) {
       lines.push(`LEFT ${key}: ${reasonOf(e)}`.slice(0, 300));
     }
   };
   for (let i = 0; i < plan.toOpen.length; i += BATCH) await Promise.all(plan.toOpen.slice(i, i + BATCH).map(open));
-  if (opened.length > 0)
-    lines.push(
-      `SAY_GO_ON ${opened.toSorted().join(" ")} (no text was sent; one that does not go on by itself needs a word)`,
-    );
   return { exitCode: lines.some((line) => line.startsWith("LEFT ")) ? 1 : 0, lines };
 };
 
