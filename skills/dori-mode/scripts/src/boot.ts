@@ -84,12 +84,16 @@ export const bootCheck = async (deps: BootDeps): Promise<{ exitCode: number; lin
   }
   if (deps.config.laneRuntime) lines.push(`LANE_RUNTIME ${deps.config.laneRuntime} (from config)`);
   if (deps.config.leadRuntime) lines.push(`LEAD_RUNTIME ${deps.config.leadRuntime} (from config)`);
-  // A lane's pane opens with this runtime and runs this agent; without either it ends at a bare shell with no reason.
-  for (const program of new Set([rts.choice?.kind, deps.config.agentCommand[0]]))
-    if (program && deps.onPath?.(program) === false) {
-      failed = true;
-      lines.push(`MISSING ${shellQuote(program)}: not on PATH, so no lane can start`);
-    }
+  // Without its runtime or its agent a session ends at a bare shell with no reason. A host lane runs omo itself.
+  const laneKind = deps.config.laneRuntime ?? rts.choice?.kind;
+  const needs = new Map([[rts.choice?.kind as string | undefined, "the lead and the loops cannot start"]]);
+  for (const program of laneKind === "omo-host" ? ["omo"] : [laneKind, deps.config.agentCommand[0]])
+    needs.set(program, "no lane can start");
+  for (const [program, loss] of needs) {
+    if (!program || deps.onPath?.(program) !== false) continue;
+    failed = true;
+    lines.push(`MISSING ${shellQuote(program)}: not on PATH, so ${loss}`);
+  }
   const lanes: BootLane[] = [];
   const journals: string[] = [];
   // An unreadable lane file, or a lanes path that cannot be listed, is named; the other lanes and checks still run.

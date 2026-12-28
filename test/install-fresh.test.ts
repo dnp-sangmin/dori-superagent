@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { setup } from "./install-setup.ts";
 
 const program = (path: string, body: string): void => {
@@ -26,12 +35,12 @@ const run = (path: string) =>
 
 test("Bun off PATH is found where its installer put it, and dori then runs from a plain shell", () => {
   const { home, install, bunBin, local } = freshBun();
-  const r = install({ BUN_INSTALL: "" });
+  const r = install();
   expect([r.code, r.err]).toEqual([0, expect.not.stringContaining("bun is required")]);
   expect(run(local)).toBe(`dori boot a b ${join(bunBin, "bun")}`);
   expect(r.out).toContain(".local/bin");
   expect(readFileSync(local, "utf8")).toContain(`:${join(home, ".local/bin")}:`);
-  expect(install({ BUN_INSTALL: "" }).code).toBe(0);
+  expect(install().code).toBe(0);
   expect(run(local)).toStartWith("dori boot");
 });
 
@@ -40,17 +49,25 @@ test("a dori of someone else's in ~/.local/bin is left alone, also behind a link
   mkdirSync(join(home, ".local/bin"), { recursive: true });
   program(join(home, "theirs"), "echo theirs");
   symlinkSync(join(home, "theirs"), local);
-  const r = install({ BUN_INSTALL: "" });
+  const r = install();
   expect(r.code).toBe(0);
   expect(run(local)).toBe("theirs");
   expect(r.err).toContain(local);
 });
 
-test("a dori already on PATH gets no second one", () => {
-  const { bin, home, install } = setup();
+test("another dori on PATH gets no second one; the one in Bun's folder is not enough, since other shells miss it", () => {
+  const { bin, home, bunBin, install, local } = freshBun();
+  const path = `${bin}:${dirname(Bun.which("git") ?? "/usr/bin/git")}:/usr/bin:/bin`;
   program(join(bin, "dori"), "exit 0");
   expect(install().code).toBe(0);
-  expect(existsSync(join(home, ".local/bin/dori"))).toBe(false);
+  expect(existsSync(local)).toBe(false);
+  rmSync(join(bin, "dori"));
+  expect(install({ PATH: `${bunBin}:${path}` }).code).toBe(0);
+  expect(run(local)).toStartWith("dori boot");
+  // A later install finds its own file first on PATH and still refreshes it.
+  writeFileSync(local, "#!/bin/sh\n# written by dori's install.sh\nexit 9\n");
+  expect(install({ PATH: `${join(home, ".local/bin")}:${path}` }).code).toBe(0);
+  expect(run(local)).toStartWith("dori boot");
 });
 
 test("a missing omo is named with the line that installs it; a present one is not mentioned", () => {

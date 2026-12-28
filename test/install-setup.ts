@@ -69,6 +69,7 @@ export function setup() {
         // Only the system directories beside the stubs, so a doriface-host on the developer's PATH is not seen.
         PATH: `${bin}:${gitDir}:/usr/bin:/bin`,
         DORI_NO_DORITERM: "1",
+        BUN_INSTALL: "",
         ...env,
       },
     });

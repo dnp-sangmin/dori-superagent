@@ -72,6 +72,20 @@ test("a runtime or an agent that is not on PATH is named and fails the check", a
   expect(bare.exitCode).toBe(1);
   expect((await has("omo")).lines).toContain("MISSING herdr: not on PATH, so no lane can start");
   expect((await has("omo", "herdr")).exitCode).toBe(0);
+  // Lanes may open elsewhere than the lead: each program is named for what it stops.
+  const missing = async (laneRuntime: "hc" | "omo-host", ...programs: string[]) =>
+    (
+      await bootCheck({
+        ...deps,
+        config: { ...deps.config, laneRuntime, agentCommand: ["my-agent"] },
+        onPath: (p) => programs.includes(p),
+      })
+    ).lines.filter((l) => l.startsWith("MISSING"));
+  expect(await missing("hc", "herdr", "my-agent")).toEqual(["MISSING hc: not on PATH, so no lane can start"]);
+  expect(await missing("hc", "hc", "my-agent")).toEqual([
+    "MISSING herdr: not on PATH, so the lead and the loops cannot start",
+  ]);
+  expect(await missing("omo-host", "herdr")).toEqual(["MISSING omo: not on PATH, so no lane can start"]);
 });
 
 test("the launch's activity record is not a report: a lane that never reported reads NO-REPORT", async () => {

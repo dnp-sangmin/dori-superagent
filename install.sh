@@ -81,18 +81,21 @@ fi
 (cd "$src/skills/dori-mode/scripts" && bun install --silent && bun link --silent)
 
 # The same shells miss the dori that Bun linked, and dori itself needs bun, hc and omo on PATH: this small file finds all.
+# The dori in Bun's folder does not count as found: the shell that runs this may be the only one that sees it.
 local_dori="$HOME/.local/bin/dori"
-if [ -x "$bun_bin/dori" ] && ! (PATH="$path_before" && command -v dori >/dev/null && [ "$(command -v dori)" != "$local_dori" ]); then
+found="$(PATH="$path_before"; command -v dori || :)"
+if [ -x "$bun_bin/dori" ] && [[ -z "$found" || "$found" == "$bun_bin/dori" || "$found" == "$local_dori" ]]; then
   if [ ! -e "$local_dori" ] && [ ! -L "$local_dori" ] || grep -qs "^# written by dori's install.sh" "$local_dori"; then
     mkdir -p "${local_dori%/*}"
-    printf '#!/bin/sh\n%s\nPATH="$PATH:%s:%s" exec "%s" "$@"\n' "# written by dori's install.sh" \
-      "${local_dori%/*}" "$(dirname "$(command -v bun)")" "$bun_bin/dori" >"$local_dori"
+    printf '#!/bin/sh\n%s\nPATH="$PATH:%s:%s:%s" exec "%s" "$@"\n' "# written by dori's install.sh" \
+      "${local_dori%/*}" "$(dirname "$(command -v bun)")" "$bun_bin" "$bun_bin/dori" >"$local_dori"
     chmod +x "$local_dori"
   else
     echo "$local_dori is not from this installer; leaving it alone. Dori's own command is $bun_bin/dori" >&2
   fi
   case ":$path_before:" in *":${local_dori%/*}:"*) ;; *)
-    echo "If a new shell does not find dori, add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+    echo "If a new shell does not find dori, add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\""
+    echo "ssh commands, systemd and cron read no profile: call $local_dori there" ;;
   esac
 fi
 
