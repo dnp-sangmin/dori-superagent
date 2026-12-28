@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type Flock, loadFlock } from "./heavy-lock.ts";
@@ -29,6 +29,15 @@ const POLL_MS = 50;
 const LOCK_SH = 1,
   LOCK_EX = 2,
   LOCK_NB = 4;
+
+const flush = (path: string): void => {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+};
 
 /** A name for this machine that a copied home folder does not carry along. */
 export const machineName = (id: string): string => {
@@ -73,11 +82,15 @@ export class AnswerRight {
     this.replace("answer-right.json", state);
   }
 
+  /** On the disk before it returns: a right given away must not come back with the power. */
   private replace(name: string, value: unknown): void {
     mkdirSync(this.stateDir, { recursive: true });
     const path = join(this.stateDir, name);
-    writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify(value));
-    renameSync(`${path}.${process.pid}.tmp`, path);
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(value));
+    flush(tmp);
+    renameSync(tmp, path);
+    flush(this.stateDir);
   }
 
   /**
