@@ -61,6 +61,24 @@ const revived = (probe: Probe): { pid: number | undefined; session: string | und
   );
 };
 
+const SETTLE_S = 15;
+
+/**
+ * Right after herdr's server starts it lists a pane whose process it cannot name yet, or whose shell it is about to
+ * start the agent in. Neither says what the pane will hold, so an agent's pane gets a moment to settle.
+ */
+async function settled(rt: SessionRuntime, ref: SessionRef, sleep: (ms: number) => Promise<void>): Promise<Probe> {
+  let probe = await rt.probe(ref);
+  const open = (p: Probe): boolean =>
+    p.status !== "gone" &&
+    (p.foreground === undefined || p.shellInFront === true || (p.status === "working" && revived(p) !== undefined));
+  for (let i = 0; ref.runtime === "herdr" && i < SETTLE_S && open(probe); i++) {
+    await sleep(1_000);
+    probe = await rt.probe(ref);
+  }
+  return probe;
+}
+
 const running = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -96,10 +114,10 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
     for (const role of ORDER) {
       const old = roles[role];
       const rt = old ? d.runtimes.for(old) : d.runtimes.default;
-      const probe = old && (await rt.probe(old));
+      const isAgent = role === "lead" || role === "duty";
+      const probe = old && (isAgent ? await settled(rt, old, sleep) : await rt.probe(old));
       // A terminal can outlive its program. A foreground that could not be read is doubt, not an empty terminal.
       const bare = probe?.shellInFront === true && probe.foreground !== undefined;
-      const isAgent = role === "lead" || role === "duty";
       const stray = isAgent && old?.runtime === "herdr" && probe ? revived(probe) : undefined;
       let ref = old;
       let did: RoleUp["did"] = stray ? "busy" : "kept";

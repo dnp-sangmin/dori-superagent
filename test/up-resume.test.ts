@@ -7,12 +7,12 @@ import type { SessionRef, TerminalKind } from "../src/runtime/types.ts";
 import { World } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
 
-const setup = (runtime: TerminalKind, alive: (pid: number) => boolean = () => false) => {
+const setup = (runtime: TerminalKind, alive: (pid: number) => boolean = () => false, sleep = async () => {}) => {
   const w = new World();
   const d = w.deps({ runtime });
   const resume = async (cwd?: string) => {
     const { out } = await captureIo(async () => {
-      printRoles(d, await upResume(d, cwd, { sleep: async () => {}, alive }));
+      printRoles(d, await upResume(d, cwd, { sleep, alive }));
       return 0;
     });
     return out.split("\n").map((line) => line.split(" ").slice(0, 3).join(" "));
@@ -137,6 +137,28 @@ describe("dori up --resume", () => {
     ]);
     expect(idIn(steps[2]?.[3])).toBe("01a2bafd-e4fd-7851-91c8-d659477d2eef");
     expect(steps[2]?.[3]).toContain("--append-system-prompt");
+  });
+
+  test("just after a boot herdr cannot name the process, then shows a shell, then the agent it reopened", async () => {
+    const boot: (() => void)[] = [];
+    const { w, d, resume } = setup("herdr", undefined, async () => boot.shift()?.());
+    await captureIo(() => main(["up", "--cwd", d.store.root], d));
+    const lead = w.panes.get("w1:p2")!;
+    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = "bun";
+    w.processInfoFails = true;
+    boot.push(
+      () => {
+        w.processInfoFails = false;
+        lead.foreground = "-bash";
+      },
+      () =>
+        (lead.foreground = [
+          { name: "omo", argv: ["omo", "--session", "/s/x_01a2bafd-e4fd-7851-91c8-d659477d2eef.jsonl"] },
+        ]),
+    );
+    w.calls.length = 0;
+    expect((await resume()).slice(0, 2)).toEqual(["RESUMED lead w1:p6", "KEPT duty w1:p3"]);
+    expect(w.calls.filter((c) => c.argv[1] === "run").map((c) => c.argv[2])).toEqual(["w1:p6"]);
   });
 
   test("a runtime that does not answer yet is waited for, and never read as every session gone", async () => {
