@@ -15,7 +15,7 @@ type Step = {
   readonly waking?: string;
   readonly woken?: string;
 };
-type Kept = { readonly lanes: Record<string, Step>; told?: string };
+type Kept = { readonly lanes: Record<string, Step>; told?: string; owed?: string };
 
 export const readCpuPressure = (): string | undefined => {
   try {
@@ -34,19 +34,6 @@ export const systemBootId = async (run: Runner): Promise<string> => {
 
 export const busy = (pressure: string | undefined): boolean =>
   Number(/^some avg10=([\d.]+)/m.exec(pressure ?? "")?.[1] ?? 0) > BUSY_PERCENT;
-
-/** What the lead is told of a run's lines. */
-export const leadNews = (
-  lines: readonly string[],
-): { readonly back: number; readonly trouble: number; readonly text: string } => {
-  const trouble = lines.filter((l) => !/^(LIVE|SKIPPED|WOKEN|REOPENED) /.test(l));
-  const back = lines.filter((l) => /^(WOKEN|REOPENED) /.test(l)).length;
-  const asleep = lines.filter((l) => l.startsWith("REOPENED ")).map((l) => l.split(" ")[1]);
-  const waits = asleep.length ? ` Not woken, because paused or waiting: ${asleep.join(", ")}.` : "";
-  const names = trouble.length ? `: ${trouble.map((l) => l.split(" ", 2).join(" ")).join(", ")}` : "";
-  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits} Run dori boot before you go on.`;
-  return { back, trouble: trouble.length, text };
-};
 
 export class Journal {
   private readonly path: string;
@@ -74,8 +61,19 @@ export class Journal {
     return this.kept.told;
   }
   set told(text: string | undefined) {
-    if (text === undefined) delete this.kept.told;
-    else this.kept.told = text;
+    this.keep("told", text);
+  }
+  /** What the lead was not up to hear. */
+  get owed(): string | undefined {
+    return this.kept.owed;
+  }
+  set owed(text: string | undefined) {
+    this.keep("owed", text);
+  }
+  private keep(name: "told" | "owed", text: string | undefined): void {
+    if (this.kept[name] === text) return;
+    if (text === undefined) delete this.kept[name];
+    else this.kept[name] = text;
     this.save();
   }
   private save(): void {

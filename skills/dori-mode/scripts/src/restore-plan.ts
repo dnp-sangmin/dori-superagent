@@ -5,7 +5,7 @@ import { laneSession, sessionNamesLane } from "./goal-record.ts";
 import { type Lane, sessionOf, statusOf } from "./registry.ts";
 import type { Journal } from "./restore-state.ts";
 import type { ChosenRuntimes } from "./run.ts";
-import { type Proc, procTable, resolveSession } from "./session-id.ts";
+import { type Proc, procTable, resolveSession, type SessionHit } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
 
 const names = (cmd: string, lane: Lane, session: string | undefined): boolean =>
@@ -19,6 +19,21 @@ const names = (cmd: string, lane: Lane, session: string | undefined): boolean =>
 export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | undefined): boolean =>
   ref.runtime === "herdr" &&
   /(?:^|\/)omo --session \S+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
+
+/** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
+export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
+
+/**
+ * True when hc labels the terminal as something else than this lane. hc gives old ids out again after a restart, and
+ * the roles are opened before the lanes.
+ */
+const isAnothers = async (deps: FlowDeps, old: SessionRef, lane: Lane): Promise<boolean> => {
+  if (old.runtime !== "hc") return false;
+  const got = await deps.run(["hc", "--json", "get", old.id]);
+  if (got.code !== 0) return false;
+  const { labels } = JSON.parse(got.out) as { labels?: Record<string, string> };
+  return labels?.["dori.role"] !== undefined && labels["dori.lane"] !== lane.key;
+};
 
 /** `ref` is where the lane was (to open) or is (to wake). */
 export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };
@@ -74,32 +89,37 @@ export const planRestore = async (
     else toWake.push(found);
     return true;
   };
-  for (const lane of lanes.sort((a, b) => a.key.localeCompare(b.key))) {
+  const look = async (lane: Lane): Promise<void> => {
     const status = statusOf(lane);
     const old = sessionOf(lane);
-    if (status === "closed") continue;
+    if (status === "closed") return;
     if (status === "done-claimed" || status === "verified-done") {
       lines.push(`SKIPPED ${lane.key} is ${status}`);
-      continue;
+      return;
     }
     if (!old || AGENT_SESSION_KINDS.has(old.runtime)) {
       lines.push(`SKIPPED ${lane.key} ${old ? `lives in ${old.runtime}, which keeps its sessions` : "has no session"}`);
-      continue;
+      return;
     }
     const session = sessionFor(lane);
-    const { status: agent, error } = await statusLookup(rts, old);
+    const reused = await isAnothers(deps, old, lane);
+    const { status: agent, error } = reused ? {} : await statusLookup(rts, old);
     if (error && old.runtime === rts.lane.kind) {
       fail(`UNREADABLE ${lane.key} ${formatRef(old)}: ${error}`.slice(0, 300));
-      continue;
+      return;
     }
-    const hit = await resolveIn(old, lane);
+    const hit: SessionHit = reused ? { id: "", via: "none" } : await resolveIn(old, lane);
     if (session && hit.id === session && isBare(old, table, hit.pid)) {
-      if (agent === "working" || agent === "blocked")
-        fail(`BARE ${lane.key} ${formatRef(old)} runs without the lane's flags and is ${agent}; left alone`);
-      else if (dryRun)
+      if (!CLOSABLE.has(agent ?? "")) {
+        // Often only for a moment: herdr shows an agent it has just started as working, or not at all.
+        unsettled = true;
+        fail(
+          `BARE ${lane.key} ${formatRef(old)} runs without the lane's flags and is ${agent ?? "not made out"}; left alone`,
+        );
+      } else if (dryRun)
         lines.push(`WOULD_OPEN ${lane.key} session=${session} in place of the bare omo in ${formatRef(old)}`);
       else toOpen.push({ lane, ref: old, session });
-      continue;
+      return;
     }
     const cmd = table.find((p) => p.pid === hit.pid)?.cmd ?? "";
     const proved = hit.via === "argv" || hit.via === "child-env";
@@ -117,7 +137,7 @@ export const planRestore = async (
         (proved && sessionNamesLane(config.sessionsDir, cwdOf(lane), hit.id, lane.key));
       if (ours) {
         if (!session || !wakeLater({ lane, ref: old, session })) lines.push(`LIVE ${lane.key} ${formatRef(old)}`);
-        continue;
+        return;
       }
       // A runtime that starts afresh gives an old id to a new terminal: the lead's, or another lane's.
       const others = lanes.some(
@@ -129,18 +149,18 @@ export const planRestore = async (
       if (old.id !== config.leadPane && !others) {
         const runs = proved ? `session ${hit.id}, the registry has ${session}` : "an agent nothing ties to this lane";
         fail(`MISMATCH ${lane.key} ${formatRef(old)} runs ${runs}; left alone`);
-        continue;
+        return;
       }
     }
     // In its own terminal but not shown by the runtime yet: a run of this boot was cut off while it started.
     if (session && hit.id === session && hit.pid !== undefined) {
       if (!wakeLater({ lane, ref: old, session }))
         fail(`NOT_SHOWN ${lane.key} runs as pid ${hit.pid} in ${formatRef(old)}, which shows no agent; left alone`);
-      continue;
+      return;
     }
     // Opened by a run that was cut off right after: its shell may be about to start omo, so look again for a while.
     const step = journal.of(lane.key, old);
-    if (step && !step.woken && (await rts.for(old).probe(old)).status !== "gone") unsettled = true;
+    if (!reused && step && !step.woken && (await rts.for(old).probe(old)).status !== "gone") unsettled = true;
     const elsewhere = table.find((p) => names(p.cmd, lane, session));
     if (elsewhere)
       fail(`ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, not in ${formatRef(old)}; left alone`);
@@ -150,6 +170,15 @@ export const planRestore = async (
       );
     else if (dryRun) lines.push(`WOULD_OPEN ${lane.key} session=${session}`);
     else toOpen.push({ lane, ref: old, session });
+  };
+  for (const lane of lanes.sort((a, b) => a.key.localeCompare(b.key))) {
+    try {
+      await look(lane);
+    } catch (e) {
+      // One terminal that did not answer: worth another look, and no reason to leave the other lanes down.
+      unsettled = true;
+      fail(`UNREADABLE ${lane.key} ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    }
   }
   return { toOpen, toWake, lines, failed, unsettled };
 };

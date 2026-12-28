@@ -1,0 +1,51 @@
+/** What the lead hears of a dori restore. */
+import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
+import type { FlowDeps } from "./done-flow.ts";
+import { statusOf } from "./registry.ts";
+import type { Journal } from "./restore-state.ts";
+import type { ChosenRuntimes } from "./run.ts";
+import { sendVerified } from "./sessions.ts";
+
+/** What the lead is told of a run's lines. */
+const leadNews = (
+  lines: readonly string[],
+): { readonly back: number; readonly trouble: number; readonly text: string } => {
+  const trouble = lines.filter((l) => !/^(LIVE|SKIPPED|WOKEN|REOPENED) /.test(l));
+  const back = lines.filter((l) => /^(WOKEN|REOPENED) /.test(l)).length;
+  const asleep = lines.filter((l) => l.startsWith("REOPENED ")).map((l) => l.split(" ")[1]);
+  const waits = asleep.length ? ` Not woken, because paused or waiting: ${asleep.join(", ")}.` : "";
+  const names = trouble.length ? `: ${trouble.map((l) => l.split(" ", 2).join(" ")).join(", ")}` : "";
+  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits} Run dori boot before you go on.`;
+  return { back, trouble: trouble.length, text };
+};
+
+/** The lead hears once what came back and what did not; a run that found every lane in place says nothing. */
+export const tellLead = async (
+  { config, clock, registry }: FlowDeps,
+  rts: ChosenRuntimes,
+  journal: Journal,
+  lines: string[],
+): Promise<void> => {
+  const { back, trouble, text: news } = leadNews(lines);
+  if (!config.leadPane) return;
+  // Nothing new, or the trouble the lead knows of. What it was not up to hear in an earlier run still goes.
+  const quiet = back === 0 && (trouble === 0 || journal.told === news);
+  const text = [journal.owed, quiet || journal.owed?.includes(news) ? undefined : news].filter(Boolean).join(" ");
+  if (!text) return;
+  const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
+  // hc gives old ids out again: the lead's may be a lane's by now.
+  const taken = (await registry.scan()).lanes.find(
+    (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
+  );
+  if (taken) {
+    journal.owed = text;
+    return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is lane ${taken.key} now`);
+  }
+  if ((await sendVerified(rts, clock, lead, text)) === "failed") {
+    journal.owed = text;
+    lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} runs no agent; the next dori restore tells it`);
+    return;
+  }
+  journal.owed = undefined;
+  journal.told = news;
+};

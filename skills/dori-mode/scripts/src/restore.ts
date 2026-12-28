@@ -13,9 +13,10 @@ import { LockHeldError, underLock } from "./heavy-lock.ts";
 import { quoteForPane } from "./launch-footer.ts";
 import { resumeGoal } from "./pause.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
-import { clearOld } from "./restore-clear.ts";
+import { clearOld, dropEmpty } from "./restore-clear.ts";
 import { type Found, planRestore } from "./restore-plan.ts";
-import { busy, Journal, leadNews } from "./restore-state.ts";
+import { tellLead } from "./restore-lead.ts";
+import { busy, Journal } from "./restore-state.ts";
 import { Reports } from "./reports.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { procTable } from "./session-id.ts";
@@ -149,7 +150,12 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
       "--session",
       session,
     ];
-    await runtime.start(ref, argv.map(quoteForPane).join(" "));
+    try {
+      await runtime.start(ref, argv.map(quoteForPane).join(" "));
+    } catch (e) {
+      await runtime.close(ref, "container");
+      throw e;
+    }
     return { lane: moved, ref, session };
   };
   const isUp = async ({ ref }: Found): Promise<boolean> => {
@@ -205,27 +211,15 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     woken();
   };
 
-  /** The lead hears once what came back and what did not; a run that found every lane in place says nothing. */
-  const tellLead = async (): Promise<void> => {
-    const { back, trouble, text } = leadNews(lines);
-    if (!config.leadPane || (back === 0 && trouble === 0)) return;
-    if (back === 0 && journal.told === text) return;
-    const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
-    // hc gives old ids out again: the lead's may be a lane's by now.
-    const taken = (await registry.scan()).lanes.find(
-      (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
-    );
-    if (taken) return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is lane ${taken.key} now`);
-    if ((await sendVerified(rts, clock, lead, text)) !== "failed") journal.told = text;
-    else lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} runs no agent`);
-  };
-
   /** One lane's trouble is a line of the report; the others go on. */
   const bringBack = async (found: Found, start: (found: Found) => Promise<Found>): Promise<void> => {
     try {
       const up = await start(found);
       if (await isUp(up)) await wake(up);
-      else fail(`NOT_UP ${up.lane.key} ${formatRef(up.ref)} shows no agent after ${config.startupWaitSeconds} s`);
+      else
+        fail(
+          `NOT_UP ${up.lane.key} ${formatRef(up.ref)} shows no agent after ${config.startupWaitSeconds} s; ${await dropEmpty(rts, up.ref)}`,
+        );
     } catch (e) {
       fail(`FAILED ${found.lane.key} ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
     }
@@ -237,6 +231,6 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     for (; busyWaits < BUSY_TRIES && busy(deps.cpuPressure()); busyWaits++) await clock.sleep(POLL_MS);
     await Promise.all(plan.toOpen.slice(i, i + BATCH).map((found) => bringBack(found, open)));
   }
-  await tellLead();
+  await tellLead(deps, rts, journal, lines);
   return { exitCode: failed ? 1 : 0, lines };
 };

@@ -1,7 +1,7 @@
-import { formatRef } from "../../../../src/runtime/types.ts";
+import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { statusOf } from "./registry.ts";
-import { type Found, isBare } from "./restore-plan.ts";
+import { CLOSABLE, type Found, isBare } from "./restore-plan.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { procTable, resolveSession } from "./session-id.ts";
 
@@ -18,8 +18,15 @@ export const clearOld = async (
   rts: ChosenRuntimes,
   { lane, ref: old, session }: Found,
 ): Promise<void> => {
-  const seen = await rts.for(old).probe(old);
-  if (seen.status === "gone") return;
+  const seen = await rts
+    .for(old)
+    .probe(old)
+    .catch((e: unknown) => {
+      // The lane moves to another runtime, and the one it was in is no longer there to ask.
+      if (old.runtime !== rts.lane.kind) return undefined;
+      throw e;
+    });
+  if (!seen || seen.status === "gone") return;
   const table = await procTable(run);
   const hit = await resolveSession(old, lane.cwd ?? config.defaultCwd, table, {
     run,
@@ -31,8 +38,12 @@ export const clearOld = async (
   const others = (await registry.scan()).lanes.some(
     (l) => l.key !== lane.key && statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(old),
   );
-  if (old.runtime !== "herdr" || old.id === config.leadPane || others) return;
-  if (bare && (seen.status === "working" || seen.status === "blocked"))
+  if (old.runtime !== "herdr" || old.id === config.leadPane || others) {
+    // Not ours to close; and while the session runs in it, not to be opened a second time either.
+    if (bare) throw new Error(`its session runs in ${formatRef(old)}, which is also the lead's or another lane's`);
+    return;
+  }
+  if (bare && !CLOSABLE.has(seen.status))
     throw new Error(`BARE in ${formatRef(old)} and ${seen.status} by now; left alone`);
   // A foreground that could not be read counts as a shell in front elsewhere; it is no leave to close a pane.
   if (!bare && !(seen.shellInFront && seen.foreground !== undefined))
@@ -44,4 +55,13 @@ export const clearOld = async (
     await clock.sleep(POLL_MS);
   }
   throw new Error(`pid ${hit.pid} still holds the session after its pane was closed`);
+};
+
+/** Closes a terminal this run made whose agent did not stay up; one with anything but a shell in front is left to be looked at. */
+export const dropEmpty = async (rts: ChosenRuntimes, ref: SessionRef): Promise<string> => {
+  const seen = await rts.for(ref).probe(ref);
+  if (seen.status === "gone") return "its terminal is gone";
+  if (!seen.shellInFront || seen.foreground === undefined) return "its terminal is left open";
+  await rts.for(ref).close(ref, "container");
+  return "its terminal, back at the shell, was closed";
 };

@@ -1,0 +1,106 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+
+import { restoreLanes } from "../src/restore.ts";
+import type { Runner } from "../src/run.ts";
+import { hcSent } from "./fakes.ts";
+import { hcTerm } from "./hc-runner.ts";
+import {
+  done,
+  herdr,
+  inPane,
+  lane,
+  plain,
+  restoreWorld,
+  type RestoreWorld,
+  sessionPath,
+  sid,
+} from "./restore-world.ts";
+
+// One lane's trouble is one line of the report: the others come back, and nothing piles up from run to run.
+let w: RestoreWorld;
+beforeEach(() => {
+  w = restoreWorld();
+});
+afterEach(() => w.state.done());
+
+test("a terminal that does not answer is named, and the other lanes come back", async () => {
+  w.world.terminals["t71"] = hcTerm();
+  await w.register(lane(1), lane(2));
+  const d = w.deps();
+  const run: Runner = async (argv, opts) =>
+    argv[2] === "get" && argv[3] === "t71" ? { code: 5, out: "", err: "unavailable" } : d.run(argv, opts);
+
+  const r = await restoreLanes({ ...d, run });
+
+  expect(r.exitCode).toBe(1);
+  expect(r.lines[0]).toStartWith("UNREADABLE lane-1 ");
+  expect(plain(r.lines)).toContain("WOKEN lane-2");
+  expect(w.starts().join()).not.toContain(sid(1));
+});
+
+test("a bare omo whose state herdr has not made out is not closed", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const r = await restoreLanes(
+    herdr(w, [{ id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}`, status: "unknown" }]),
+  );
+  expect(r.exitCode).toBe(1);
+  expect(r.lines[0]).toStartWith("BARE lane-1 herdr:w1:p1 ");
+  expect(done(w, "close")).toEqual([]);
+});
+
+test("an agent that never starts leaves no terminal behind, however often restore runs", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  // The shell is given the line and stays in front: omo ended at once.
+  const run: Runner = async (argv, opts) => (argv[2] === "send" ? { code: 0, out: "{}", err: "" } : d.run(argv, opts));
+  for (let i = 0; i < 3; i++) {
+    const r = await restoreLanes({ ...d, run });
+    expect(r.exitCode).toBe(1);
+    expect(r.lines[0]).toStartWith("NOT_UP lane-1 ");
+    expect(Object.keys(w.world.terminals)).toEqual([]);
+  }
+  expect((await restoreLanes(d)).lines).toEqual(["WOKEN lane-1 hc:t1"]);
+});
+
+test("a lead that was down hears on the next run what came back", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const withLead = { ...d, config: { ...d.config, leadPane: "t60" } };
+  const told = () => hcSent(w.world).filter((text) => text.startsWith("[DORI]"));
+
+  expect((await restoreLanes(withLead)).lines.at(-1)).toStartWith("LEAD_NOT_TOLD hc:t60 ");
+  expect(told()).toEqual([]);
+  w.world.terminals["t60"] = hcTerm();
+  await restoreLanes(withLead);
+  await restoreLanes(withLead);
+
+  expect(told()).toHaveLength(1);
+  expect(told()[0]).toContain("1 lanes are back");
+});
+
+test("a lane whose old hc id went to one of the roles is reopened", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.role": "duty", "dori.name": "duty" } });
+  w.hands.table = "901 900 omo --model m --append-system-prompt duty";
+  await w.register(lane(1));
+  expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t2"]);
+});
+
+test("a bare omo herdr shows as working for a moment after its start is opened again once it is idle", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const pane = { id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}`, status: "working" };
+  const d = herdr(w, [pane]);
+  let looks = 0;
+  const sleep = async () => {
+    if (++looks === 3) pane.status = "idle";
+  };
+  expect((await restoreLanes({ ...d, clock: { ...d.clock, sleep } })).lines).toEqual(["WOKEN lane-1 herdr:w1:p51"]);
+});
+
+test("a session that runs in a pane restore may not close is not opened a second time", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const d = herdr(w, [{ id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}` }]);
+  const r = await restoreLanes({ ...d, config: { ...d.config, leadPane: "w1:p1" } });
+  expect(r.exitCode).toBe(1);
+  expect(r.lines[0]).toStartWith("FAILED lane-1 its session runs in herdr:w1:p1");
+  expect(done(w, "run")).toEqual([]);
+});
