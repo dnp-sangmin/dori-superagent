@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { freshnessTick } from "../src/freshness.ts";
 import { Reports } from "../src/reports.ts";
 import type { Lane } from "../src/registry.ts";
-import { depsFor, fakeClock, newWorld, sent, withState } from "./fakes.ts";
+import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
+import { hcTerm } from "./hc-runner.ts";
 
 const T0 = Date.parse("2026-01-01T12:00:00Z");
 
@@ -200,35 +201,49 @@ test("structured lanes never fall back to unrelated pane report text", async () 
 
 const PROVIDER_FAILED =
   " The model provider could not complete the request after 5 retries (network error).\n Cache hit 0.0%, 0.0s\n";
-const FAILED_TURN = `${PROVIDER_FAILED}❯ \n/tmp/w • 5.4K/200K\nfailed · provider_error\n`;
 const CAPPED = " Warning: Goal continuation blocked: continuation cap reached. Send any message to resume.\n";
-const CAPPED_GOAL = "❯ \n/tmp/w • 16K/200K\nGoal blocked: continuation cap reached waiting_human · goal_blocked\n";
+/** omo's input box with what is typed in it, and the last line of the footer under it. */
+const box = (typed: string, footer: string): string =>
+  `${"─".repeat(20)}\n❯ ${typed}\n${"─".repeat(20)}\n/tmp/w • 5.4K/200K\n${footer}\n`;
+const FAILED = "failed · provider_error";
+const CAP = "Goal blocked: continuation cap reached waiting_human · goal_blocked";
 
-test.each([
-  ["a turn the provider failed", FAILED_TURN, 3],
-  ["a goal that gave up on the provider", PROVIDER_FAILED + CAPPED + CAPPED_GOAL, 3],
-  ["a goal that gave up on something else", " Done.\n" + CAPPED + CAPPED_GOAL, 0],
-  [
-    "a goal the lane blocked itself",
-    PROVIDER_FAILED + "❯ \nGoal blocked: needs a decision waiting_human · goal_blocked\n",
-    0,
-  ],
-  ["a person typing in the stopped lane", FAILED_TURN.replace("❯ ", "❯ switch to the other mod"), 0],
-  ["a failed compaction", `Error: compaction failed\n${FAILED_TURN}`, 0],
-  ["a plain idle prompt", "❯ ", 0],
-])("%s: told to go on at most once per nudgeAfterMin", async (_name, screen, times) => {
+/** One sweep every 5 minutes for 85, idle first: a person who types comes to a lane that has already stopped. */
+const wakes = async (screen: string, status: string): Promise<string[][]> => {
   reports.report(lane.key, "milestone", "started", T0);
   const world = newWorld();
-  // An idle prompt first: a person who types comes to a lane that has already stopped.
-  world.screen = "❯ ";
-  world.panes = [{ pane_id: "w:p7", workspace_id: "w", agent: "omo", agent_status: "idle" }];
+  const { pane: _, ...rest } = lane;
+  world.terminals = { t7: hcTerm({ status: { state: status }, screen: "❯ " }) };
   const clock = fakeClock(T0);
   const deps = depsFor(world, clock, state.dir, { nudgeAfterMin: 20 });
-  await deps.registry.write({ ...lane, status: "working" });
+  await deps.registry.write({ ...rest, status: "working", sessionRef: { runtime: "hc", id: "t7" } });
   for (let min = 5; min <= 85; min += 5) {
-    if (min > 25) world.screen = screen;
+    if (min > 25) world.terminals["t7"] = hcTerm({ status: { state: status }, screen });
     clock.at = T0 + min * MIN;
     await freshnessTick(deps, "/home/test");
   }
-  expect(sent(world).filter((text) => text.includes("Go on where you stopped"))).toHaveLength(times);
+  return world.calls.filter((c) => c.includes("send") && c.at(-1)?.includes("Go on where you stopped"));
+};
+
+test.each([
+  ["a turn the provider failed", "error", PROVIDER_FAILED + box("", FAILED)],
+  ["a goal that gave up on the provider", "blocked", PROVIDER_FAILED + CAPPED + box("", CAP)],
+])("%s is told to go on once per nudgeAfterMin, by force", async (_name, status, screen) => {
+  const sends = await wakes(screen, status);
+  expect(sends).toHaveLength(3);
+  expect(sends.every((argv) => argv.includes("--force"))).toBe(true);
+});
+
+test.each([
+  ["a goal that gave up on something else", " Done.\n" + CAPPED + box("", CAP)],
+  [
+    "a goal the lane blocked itself",
+    PROVIDER_FAILED + box("", "Goal blocked: needs a decision waiting_human · goal_blocked"),
+  ],
+  ["a person typing in the stopped lane", PROVIDER_FAILED + box("switch to the other mod", FAILED)],
+  ["a draft that starts with an empty line", PROVIDER_FAILED + box("\n  switch to the other mod", FAILED)],
+  ["a failed compaction", "Error: compaction failed\n" + box("", FAILED)],
+  ["a plain idle prompt", box("", "idle")],
+])("%s is left to a person", async (_name, screen) => {
+  expect(await wakes(screen, "error")).toEqual([]);
 });

@@ -7,7 +7,7 @@ import { nudgeSilent, wakeLane } from "./nudge.ts";
 import { runtimesOf } from "./run.ts";
 import { closedMeanwhile, readScreen } from "./sessions.ts";
 import { type Lane, sessionOf, statusOf } from "./registry.ts";
-import { type Progress, ReportError, reportLine, Reports, stoppedByProvider } from "./reports.ts";
+import { type Progress, ReportError, reportLine, Reports } from "./reports.ts";
 import { Supervision, type SupervisionResult } from "./supervision.ts";
 
 export const lastReportLine = (screen: string, key: string): string | null => {
@@ -133,14 +133,12 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     let previous: Progress | null = null;
     let progress: Progress | null = null;
     let supervisedHung = false;
-    let providerFailed = false;
     // The lane as last written here, so a later write keeps the recorded supervision error.
     let latest: Lane = lane;
     if (lane.reportProtocol === "jsonl-v1") {
       try {
         previous = reports.read(lane.key);
         const screen = await readScreen(runtimesOf(deps), ref);
-        providerFailed = stoppedByProvider(screen);
         const lastQuestion = ref.runtime === "omo-host" ? reports.question(lane, screen, now) : lane.lastQuestion;
         if (lastQuestion !== lane.lastQuestion) latest = { ...lane, lastQuestion };
         if (latest !== lane) await deps.registry.write(latest);
@@ -187,7 +185,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string): Promise<Sweep
     }
     if (progress?.state === "stalled") {
       // A stalled lane needs a person, except one its model provider failed: a message starts that one again.
-      if (providerFailed) await wakeLane({ deps, ref, now, acts }, latest);
+      await wakeLane({ deps, ref, now, acts }, latest);
       return;
     }
     // A blocker, question, halted or done lane is not nudged, but its report still reaches the thread.

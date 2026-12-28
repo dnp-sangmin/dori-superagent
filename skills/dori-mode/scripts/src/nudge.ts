@@ -1,8 +1,9 @@
 import type { FlowDeps } from "./done-flow.ts";
 import type { SweepAct } from "./freshness.ts";
 import type { Lane } from "./registry.ts";
+import { stoppedByProvider } from "./reports.ts";
 import { runtimesOf } from "./run.ts";
-import { sendVerified } from "./sessions.ts";
+import { readScreen, sendVerified } from "./sessions.ts";
 
 type Ref = Parameters<typeof sendVerified>[2];
 type Sweep = { readonly deps: FlowDeps; readonly ref: Ref; readonly now: number; readonly acts: SweepAct[] };
@@ -19,10 +20,14 @@ export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane,
 
 /** Tells a lane that its model provider stopped to go on, at most once per nudgeAfterMin; one not typed is tried again. */
 export const wakeLane = async ({ deps, ref, now, acts }: Sweep, record: Lane): Promise<void> => {
-  if (now - (record.lastNudgeAt ?? 0) < deps.config.nudgeAfterMin * 60_000) return;
+  if (now - (record.lastWakeAt ?? 0) < deps.config.nudgeAfterMin * 60_000) return;
+  const rts = runtimesOf(deps);
+  // Read here, not earlier in the sweep: someone may have come to the pane since.
+  if (!stoppedByProvider(await readScreen(rts, ref))) return;
   const text = "[LEAD] the model provider failed and your turn ended there. Go on where you stopped.";
   // omo reports such a stop as an error or a block, which hc types into only by force. The screen has shown an empty input.
-  const delivery = await sendVerified(runtimesOf(deps), deps.clock, ref, text, "any", true);
-  if (delivery !== "failed") await deps.registry.write({ ...record, lastNudgeAt: now });
+  const delivery = await sendVerified(rts, deps.clock, ref, text, "any", true);
+  if (delivery === "failed") return;
+  await deps.registry.write({ ...record, lastWakeAt: now });
   acts.push({ kind: "nudged", lane: record.key, detail: `model provider failed, delivery ${delivery}` });
 };

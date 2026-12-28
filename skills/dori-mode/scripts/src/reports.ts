@@ -111,8 +111,8 @@ export const stoppedByProvider = (screen: string): boolean => {
   const visible = Bun.stripANSI(screen);
   if (visible.search(COMPACTION_FAILED) >= 0) return false;
   const at = inputAt(visible);
-  const [input = "", ...under] = visible.slice(at).trimStart().split("\n");
-  if (input.trim() !== "❯") return false;
+  const [input = "", rule = "", ...under] = visible.slice(at).trimStart().split("\n");
+  if (input.trim() !== "❯" || !/^\s*─{3}/.test(rule)) return false;
   const footer = under.join("\n");
   if (footer.includes("failed · provider_error")) return true;
   const last = visible
