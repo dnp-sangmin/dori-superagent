@@ -15,23 +15,19 @@ beforeEach(() => {
 });
 afterEach(() => w.state.done());
 
+/** What was started, without the text that goes with it (restore-word.test.ts). */
+const commands = () => starts(w).map((line) => line.split(" -- ")[0]);
 const cwdOf = (dir: string) => sessionDirFor(join(w.state.dir, "sessions"), dir);
 
-test("every lane comes back with its own command in its own session, however often restore runs, and is sent no text", async () => {
+test("every lane comes back with its own command in its own session, however often restore runs", async () => {
   await w.register(...[1, 2, 3, 4].map((n) => lane(n)));
   const d = herdr(w, []);
   const first = await restoreLanes(d);
   const second = await restoreLanes(d);
 
   expect(first.exitCode).toBe(0);
-  expect(plain(first.lines)).toEqual([
-    "OPENED lane-1",
-    "OPENED lane-2",
-    "OPENED lane-3",
-    "OPENED lane-4",
-    "SAY_GO_ON lane-1 lane-2 lane-3 lane-4 (no text was sent; one that does not go on by itself needs a word)",
-  ]);
-  expect(starts(w).toSorted()).toEqual([1, 2, 3, 4].map((n) => `omo --model m1 --session ${sid(n)}`));
+  expect(plain(first.lines)).toEqual(["OPENED lane-1", "OPENED lane-2", "OPENED lane-3", "OPENED lane-4"]);
+  expect(commands().toSorted()).toEqual([1, 2, 3, 4].map((n) => `omo --model m1 --session ${sid(n)}`));
   expect([second.exitCode, ...plain(second.lines)]).toEqual([
     0,
     "LIVE lane-1",
@@ -60,7 +56,7 @@ test("a lane that is alive, paused, finished or closed is not opened; a paused o
   expect((await restoreLanes(d, { paused: true })).lines).toEqual([
     "LIVE lane-1 herdr:w1:p1",
     "SKIPPED lane-3 is done-claimed",
-    "OPENED lane-2 herdr:w1:p51, still paused: dori resume ends that",
+    "OPENED lane-2 herdr:w1:p51, not told to go on: it is paused",
   ]);
 });
 
@@ -186,7 +182,7 @@ test("a -- before the prompt goes with it, so the session is not read as text", 
   await w.register(lane(1));
   const d = herdr(w, []);
   await restoreLanes({ ...d, config: { ...d.config, agentCommand: ["omo", "--model", "{model}", "--", "{prompt}"] } });
-  expect(starts(w)).toEqual([`omo --model m1 --session ${sid(1)}`]);
+  expect(commands()).toEqual([`omo --model m1 --session ${sid(1)}`]);
 });
 
 test("only this user's processes count: another user's lane can have the same key", () => {
