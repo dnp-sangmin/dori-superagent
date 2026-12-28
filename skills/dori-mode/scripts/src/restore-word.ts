@@ -1,4 +1,5 @@
 /** The first word a reopened lane gets with the command that opens it, and which lanes get none. */
+import { WENT_DOWN } from "../../../../src/went-down.ts";
 import { goalPaused } from "./goal-record.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { Reports } from "./reports.ts";
@@ -20,21 +21,9 @@ export const waitsFor = (
   return `its last report is ${progress.lastReport?.kind ?? progress.state}`;
 };
 
-/**
- * omo sends it by itself once the session is open. The engine holds a turn that was cut off until someone speaks, so
- * without it such a lane stays idle with its monitors running.
- */
-export const firstWord = (lane: Lane): string =>
-  [
-    "[LEAD] This machine or your terminal went down, and your session was reopened.",
-    // The registry does not know of a pause that was not confirmed.
-    "If you were told to wait, keep waiting. Otherwise go on from where you stopped.",
-    "Look first whether the command that ran at that moment took effect, and do not do it twice.",
-    "Look also which of your monitors and background jobs still run before you start one again.",
-    ...(statusOf(lane) === "not-done" && lane.objection
-      ? [`Your done claim was refused: ${lane.objection.reasons.join("; ")}.`]
-      : []),
-    "This lifts no hold and approves nothing.",
-  ]
-    .join(" ")
-    .replaceAll(/\s+/g, " ");
+/** omo sends it by itself once the session is open. */
+export const firstWord = (lane: Lane): string => {
+  const refused = statusOf(lane) === "not-done" ? lane.objection : undefined;
+  const reasons = refused ? ` Your done claim was refused: ${refused.reasons.join("; ")}.` : "";
+  return `[LEAD] ${WENT_DOWN}${reasons}`.replaceAll(/\s+/g, " ");
+};

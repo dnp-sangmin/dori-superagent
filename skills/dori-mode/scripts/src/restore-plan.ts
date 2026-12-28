@@ -1,4 +1,5 @@
 /** What dori restore has to do, read from the registry, the terminals and the process table. It changes nothing. */
+import { CLOSABLE, reopenedSession } from "../../../../src/runtime/herdr/reopened.ts";
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
@@ -31,17 +32,9 @@ export const runningAs = (
   return table.find((p) => !own.includes(p.pid) && names(p.cmd, lane, session));
 };
 
-/**
- * How herdr itself brings an agent back after its server restarts: omo with nothing but the path of its session file.
- * Such a lane runs without its model, permission flags, extensions and environment. dori gives the id, not a path, so an
- * agentCommand without flags does not look like this.
- */
+/** Whether herdr itself reopened the agent that runs there as `pid`. dori gives the id, not a path, so it never looks like this. */
 export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | undefined): boolean =>
-  ref.runtime === "herdr" &&
-  /(?:^|\/)omo --session .+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
-
-/** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
-export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
+  ref.runtime === "herdr" && reopenedSession(table.find((p) => p.pid === pid)?.cmd ?? "") !== undefined;
 
 /** `ref`: the lane's old pane. */
 export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };

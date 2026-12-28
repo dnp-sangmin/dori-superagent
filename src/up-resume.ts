@@ -6,8 +6,10 @@ import { drainForward, moveInbox } from "./migrate-inbox.ts";
 import { refFromText, refText } from "./refs.ts";
 import { interactiveShellInFront } from "./runtime/foreground.ts";
 import { groupId } from "./runtime/group.ts";
+import { reopenedSession, turnOver } from "./runtime/herdr/reopened.ts";
 import { openSession, type Probe, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
+import { WENT_DOWN } from "./went-down.ts";
 
 const RUNTIME_WAIT_S = 60;
 const SETTLE_S = 15;
@@ -54,27 +56,28 @@ const RUNS: Readonly<Record<Role, (argv: readonly string[]) => boolean>> = {
   "hourly-loop": (argv) => argv.at(-1) === "loop",
 };
 
-/** Whether the role's terminal is gone, runs the role, or holds something else. */
-async function heldBy(
-  rt: SessionRuntime,
-  ref: SessionRef,
-  role: Role,
-  sleep: Sleep,
-): Promise<"gone" | "role" | "else"> {
+/** What a role's terminal holds. `shell`: only a shell. `reopened`: this session, in the bare omo herdr put there. */
+type Held = "gone" | "role" | "shell" | "else" | { readonly reopened: string };
+async function heldBy(rt: SessionRuntime, ref: SessionRef, role: Role, sleep: Sleep): Promise<Held> {
   // herdr answers before it has its panes back, and one shows a shell before what runs in it: there a look is not enough.
   for (let i = ref.runtime === "herdr" ? SETTLE_S : 1; ; i--) {
     const { status, foreground } = await look(rt, ref);
     if (foreground?.some(({ argv }) => RUNS[role](argv))) return "role";
-    if (i <= 1) return status === "gone" ? "gone" : "else";
+    const [reopened] = (foreground ?? []).flatMap(({ argv }) => reopenedSession(argv.join(" ")) ?? []);
+    if (ref.runtime === "herdr" && reopened) return { reopened };
+    if (i <= 1) {
+      if (status === "gone") return "gone";
+      return foreground?.length && interactiveShellInFront(foreground) ? "shell" : "else";
+    }
     await sleep(1_000);
   }
 }
 
-/** Whether an agent holds this session anywhere on the machine: two of them would write one conversation. */
-async function sessionRuns(d: Deps, id: string): Promise<boolean> {
+/** How many processes hold this session anywhere on the machine: two agents would write one conversation. */
+async function holders(d: Deps, id: string): Promise<number> {
   const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));
   if (code !== 0) throw new Error(`the process table cannot be read, so an agent may still run its session ${id}`);
-  return stdout.split("\n").some((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args));
+  return stdout.split("\n").filter((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args)).length;
 }
 
 /** Whether a started command runs. A foreground that cannot be read says nothing against it. */
@@ -97,7 +100,7 @@ export type RoleUp = {
 export type UpResumeOptions = { readonly sleep?: Sleep; readonly isDirectory?: (path: string) => boolean };
 
 /**
- * Opens only the roles whose terminal is gone, so it can run at every boot and again at any time. The lead and duty get a
+ * Opens only the roles whose terminal is gone, or holds what herdr put there after a restart, so it can run at every boot and again at any time. The lead and duty get a
  * recorded session id, so they come back in their own conversation; what waited for them moves to the new session.
  */
 export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = {}): Promise<readonly RoleUp[]> {
@@ -154,7 +157,13 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       if (noAnswer !== undefined) throw new Error(noAnswer);
       const held = (await looks.get(role)) ?? "gone";
       if (held instanceof Error) throw held;
-      if (old && held !== "gone") {
+      const mine = sessions[role];
+      // Only what herdr put there is replaced: the role's own conversation, or the shell it left where the role was.
+      const replaced =
+        old?.runtime === "herdr" &&
+        (held === "shell" ||
+          (typeof held === "object" && held.reopened === mine?.id && mine.refs.includes(refText(old))));
+      if (old && held !== "gone" && !replaced) {
         // A stored role ref has no group; a role opened beside this one needs it.
         const group = old.runtime === "herdr" ? old.id.slice(0, old.id.indexOf(":")) : groupId(d.store.root);
         opened[role] = { ...old, group: old.group ?? group };
@@ -162,12 +171,11 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         return { role, ref: old, did: "left", why: "its terminal does not show the role; close it and run this again" };
       }
       // The id belongs to the terminal it was recorded with; without one, to a first start that was cut off.
-      const mine = sessions[role];
       const known = (old ? mine?.refs.includes(refText(old)) : mine?.refs.length === 0) ? mine : undefined;
       // omo looks a session up by its directory too: elsewhere the same id is an empty conversation.
       const at = known?.cwd ?? cwd;
       if (!isDirectory(at)) throw new Error(`no directory ${at}`);
-      if (known && (await sessionRuns(d, known.id)))
+      if (known && (await holders(d, known.id)) > (typeof held === "object" ? 1 : 0))
         throw new Error(`an agent runs its session ${known.id} in another terminal; close that one`);
       const id = known?.id ?? randomUUID();
       const record = (...refs: (SessionRef | undefined)[]): void => {
@@ -176,9 +184,26 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       };
       // Written before the agent opens under this id, so a run that is cut off still knows it.
       record(old);
+      if (old && own && replaced) {
+        if (typeof held === "object") await turnOver(own, old, sleep);
+        await own.close(old, "session");
+        // A closed omo takes a moment to end.
+        for (let i = 0; known && (await holders(d, known.id)) > 0; i++) {
+          if (i >= 30) throw new Error(`the agent that ran its session ${known.id} does not end`);
+          await sleep(1_000);
+        }
+      }
       // An omo host session is an agent, not a terminal a role's command can be started in.
       const rt = own && own.kind !== "omo-host" ? own : main;
-      const { spec, command } = roleSession(d, rt, role, at, opened, isAgent ? id : undefined);
+      const { spec, command } = roleSession(
+        d,
+        rt,
+        role,
+        at,
+        opened,
+        isAgent ? id : undefined,
+        isAgent && known && old ? `[RESTARTED] ${WENT_DOWN}` : undefined,
+      );
       const ref = await openSession(rt, spec, command);
       if (!(await runs(rt, ref, sleep))) {
         await rt.close(ref, "session");

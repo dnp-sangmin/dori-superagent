@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { captureIo } from "./inbox-setup.ts";
-import { hc, idIn, running, setup } from "./up-resume-setup.ts";
+import { hc, herdrRestarted, idIn, running, setup } from "./up-resume-setup.ts";
 import { printRoles, upResume } from "../src/up-resume.ts";
 
 describe("dori up --resume", () => {
@@ -26,7 +26,12 @@ describe("dori up --resume", () => {
       "RESUMED duty-loop hc:t7",
       "RESUMED hourly-loop hc:t8",
     ]);
-    expect(sent()).toEqual(first);
+    const [lead = "", duty = "", ...loops] = sent();
+    // The same commands, and for an agent one text with them: the engine holds a turn that was cut off until someone speaks.
+    expect([lead, duty].map((line) => line.split(" -- ")[0])).toEqual(first.slice(0, 2));
+    expect([lead, duty].map((line) => line.split("[RESTARTED]").length)).toEqual([2, 2]);
+    expect(loops).toEqual(first.slice(2));
+    expect(first.join("\n")).not.toContain("[RESTARTED]");
     expect(JSON.parse(readFileSync(join(d.store.root, "up.json"), "utf8"))).toMatchObject({ cwd: "/w" });
     expect(d.store.roles()).toMatchObject({ lead: hc("t5"), "hourly-loop": hc("t8") });
   });
@@ -110,20 +115,41 @@ describe("dori up --resume", () => {
     ]);
   });
 
-  test("a terminal that is there but does not show the role is named, not touched, and the exit code says so", async () => {
-    const { w, d, resume } = setup("herdr");
-    await resume("/w");
-    for (const p of w.panes.values()) Object.assign(p, { ran: [], foreground: [running] });
-    w.panes.get("w1:p2")!.foreground = [{ name: "omo", argv: ["/opt/omo", "--session", "/s/a.jsonl"] }];
-    w.panes.get("w1:p4")!.foreground = "-bash";
+  test("what herdr puts in the panes after its restart gives way to the roles, once no turn runs there", async () => {
+    const { w, d, id, reopened, setStatus } = await herdrRestarted();
+    let waits = 0;
+    setStatus("working");
+    const sleep = async () => {
+      if (++waits === 20) setStatus("idle");
+    };
+    const done = await upResume(d, undefined, { sleep, isDirectory: () => true });
+    expect(done.map(({ role, did }) => `${role} ${did}`)).toEqual([
+      "lead resumed",
+      "duty kept",
+      "duty-loop resumed",
+      "hourly-loop kept",
+    ]);
+    expect(waits).toBeGreaterThanOrEqual(20);
+    expect(reopened.map((pane) => w.panes.has(pane))).toEqual([false, false]);
+    const [command = ""] = w.panes.get(String(done[0]?.ref?.id))?.ran ?? [];
+    expect(idIn(command)).toBe(id);
+    expect(command).toContain(" -- '[RESTARTED] ");
+  });
+
+  test("a pane with another session, or whose session runs elsewhere too, is left as it is", async () => {
+    const other = await herdrRestarted("0000000a-0000-4000-8000-000000000000");
     const { code, out } = await captureIo(async () =>
-      printRoles(d, await upResume(d, undefined, { sleep: async () => {} })) ? 0 : 1,
+      printRoles(other.d, await upResume(other.d, undefined, { sleep: async () => {} })) ? 0 : 1,
     );
     expect(code).toBe(1);
     expect(out).toContain("LEFT lead w1:p2: its terminal does not show the role; close it and run this again");
-    expect(out).toContain("KEPT duty w1:p3");
-    expect(out).toContain("LEFT duty-loop w1:p4: ");
-    expect([...w.panes.values()].flatMap((p) => p.ran)).toEqual([]);
-    expect(w.panes.size).toBe(4);
+    expect(other.w.panes.has("w1:p2")).toBe(true);
+
+    const twice = await herdrRestarted();
+    twice.alsoRuns(`omo --session ${twice.id}`);
+    const [lead] = await upResume(twice.d, undefined, { sleep: async () => {}, isDirectory: () => true });
+    expect(lead).toMatchObject({ role: "lead", did: "failed" });
+    expect(lead?.why).toContain("in another terminal");
+    expect(twice.w.panes.has("w1:p2")).toBe(true);
   });
 });

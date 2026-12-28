@@ -1,11 +1,12 @@
 import { resolve } from "node:path";
 
+import { turnOver } from "../../../../src/runtime/herdr/reopened.ts";
 import { formatRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
 import { configPath, fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { quoteForPane } from "./launch-footer.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
-import { CLOSABLE, type Found, isBare, processes, runningAs } from "./restore-plan.ts";
+import { type Found, isBare, processes, runningAs } from "./restore-plan.ts";
 import { firstWord, waitsFor } from "./restore-word.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { resolveSession } from "./session-id.ts";
@@ -22,19 +23,6 @@ const current = async ({ registry }: FlowDeps, { lane, ref }: Found): Promise<La
   if (!now.sessionRef || formatRef(now.sessionRef) !== formatRef(ref))
     throw new Error("moved to another terminal meanwhile");
   return now;
-};
-
-/**
- * An omo that herdr brought back starts its monitors again and is told of them, so one that was idle a moment ago is
- * often in a turn of a few seconds. Half a minute is given for it to end; a longer turn is work, and is not cut off.
- */
-const turnOver = async (deps: FlowDeps, ref: SessionRef): Promise<void> => {
-  for (let i = 0; ; i++) {
-    const { status } = await runtimesOf(deps).for(ref).probe(ref);
-    if (CLOSABLE.has(status)) return;
-    if (i >= TRIES) throw new Error(`the omo herdr reopened in ${formatRef(ref)} is ${status}`);
-    await deps.clock.sleep(POLL_MS);
-  }
 };
 
 /**
@@ -60,7 +48,7 @@ const clearOld = async (deps: FlowDeps, { lane, session, ref }: Found): Promise<
     return;
   }
   if (bare) {
-    await turnOver(deps, ref);
+    await turnOver(rts.for(ref), ref, (ms) => deps.clock.sleep(ms));
     const other = runningAs(await processes(run), lane, session, hit.pid);
     if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${place}`);
   } else if (!seen.shellInFront || seen.foreground === undefined) throw new Error(`something else runs in ${place}`);

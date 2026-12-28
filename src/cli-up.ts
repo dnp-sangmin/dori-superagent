@@ -24,7 +24,7 @@ function renderPrompt(d: Deps, name: string): string {
 export const ORDER = ["lead", "duty", "duty-loop", "hourly-loop"] as const satisfies readonly Role[];
 export type Opened = Partial<Record<Role, SessionRef>>;
 
-/** What `role` is opened with, given the roles already open. `sessionId`: the agent session to continue, or to create under that id. */
+/** What `role` is opened with, given the roles already open. `sessionId`: the agent session to continue, or to create under that id. `word`: what it is told first. */
 export function roleSession(
   d: Deps,
   rt: SessionRuntime,
@@ -32,11 +32,13 @@ export function roleSession(
   cwd: string,
   opened: Opened,
   sessionId?: string,
+  word?: string,
 ): { spec: CreateSpec; command: string } {
   const env = { DORI_HOME: d.store.root };
   const session = sessionId === undefined ? "" : ` --session-id ${shq(sessionId)}`;
+  const told = word === undefined ? "" : ` -- ${shq(word)}`;
   const agent = (name: string) =>
-    `${name === "lead.md" ? leadAgent(d) : d.agentCmd}${session} --append-system-prompt ${shq(renderPrompt(d, name))}`;
+    `${name === "lead.md" ? leadAgent(d) : d.agentCmd}${session} --append-system-prompt ${shq(renderPrompt(d, name))}${told}`;
   // herdr ignores the group of a workspace-root session and reports the new workspace as the lead ref's group.
   if (role === "lead")
     return {
