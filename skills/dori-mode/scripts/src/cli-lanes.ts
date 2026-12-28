@@ -107,7 +107,7 @@ const pauseOrResume: Command = async ({ command, key, opt, lane, deps }) => {
 const restore: Command = async ({ values, deps, config }) => {
   const r = await restoreLanes(
     { ...deps, bootId: () => systemBootId(deps.run), cpuPressure: readCpuPressure },
-    { dryRun: Boolean(values["dry-run"]) },
+    { dryRun: Boolean(values["dry-run"]), paused: Boolean(values["paused"]) },
   );
   for (const line of r.lines) console.log(line);
   // The read-only check a lead runs after a restart, so one log holds what came back and what is still wrong.

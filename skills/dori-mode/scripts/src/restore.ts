@@ -14,7 +14,7 @@ import { resumeGoal } from "./pause.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { dropEmpty } from "./restore-clear.ts";
 import { current, type Opening, openLane } from "./restore-open.ts";
-import { type Found, type Placed, planRestore, processes } from "./restore-plan.ts";
+import { type Found, type Placed, planRestore, processes, type RestoreOptions } from "./restore-plan.ts";
 import { tellLead } from "./restore-lead.ts";
 import { busy, Journal } from "./restore-state.ts";
 import { waitingFor, wakeText } from "./restore-wake.ts";
@@ -42,22 +42,19 @@ export type RestoreDeps = FlowDeps & {
 type Restored = { readonly exitCode: number; readonly lines: string[] };
 
 /** One run at a time in a home: two would each open the lanes they both saw down. */
-export const restoreLanes = async (
-  deps: RestoreDeps,
-  options: { readonly dryRun?: boolean } = {},
-): Promise<Restored> => {
-  if (options.dryRun) return restoreHeld(deps, true);
+export const restoreLanes = async (deps: RestoreDeps, options: RestoreOptions = {}): Promise<Restored> => {
+  if (options.dryRun) return restoreHeld(deps, options);
   const dir = join(deps.config.stateDir, "restore");
   mkdirSync(dir, { recursive: true });
   try {
-    return await underLock(dir, () => restoreHeld(deps, false), undefined, false);
+    return await underLock(dir, () => restoreHeld(deps, options), undefined, false);
   } catch (e) {
     if (!(e instanceof LockHeldError)) throw e;
     return { exitCode: 1, lines: ["RUNNING another dori restore is at work in this home"] };
   }
 };
 
-const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored> => {
+const restoreHeld = async (deps: RestoreDeps, options: RestoreOptions): Promise<Restored> => {
   const rts = runtimesOf(deps);
   const { config, clock, registry } = deps;
   /** Where a lane is reopened: where new lanes open, unless that is a host that starts its sessions itself. */
@@ -89,10 +86,10 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     }
   }
   const journal = new Journal(config.stateDir, boot);
-  let plan = await planRestore(deps, rts, journal, dryRun);
+  let plan = await planRestore(deps, rts, journal, options);
   for (let i = 0; plan.unsettled && i < SETTLE_TRIES; i++) {
     await clock.sleep(POLL_MS);
-    plan = await planRestore(deps, rts, journal, dryRun);
+    plan = await planRestore(deps, rts, journal, options);
   }
   const lines = plan.lines;
   let failed = plan.failed;
@@ -100,7 +97,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     failed = true;
     lines.push(line);
   };
-  if (dryRun) return { exitCode: failed ? 1 : 0, lines };
+  if (options.dryRun) return { exitCode: failed ? 1 : 0, lines };
 
   const cwdOf = (lane: Lane): string => lane.cwd ?? config.defaultCwd;
   const opening: Opening = { deps, rts, journal, boot, homeOf };

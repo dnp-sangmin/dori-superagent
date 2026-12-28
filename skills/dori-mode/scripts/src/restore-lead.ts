@@ -15,8 +15,10 @@ const leadNews = (
   const back = lines.filter((l) => /^(WOKEN|REOPENED) /.test(l)).length;
   const asleep = lines.filter((l) => l.startsWith("REOPENED ")).map((l) => l.split(" ")[1]);
   const waits = asleep.length ? ` Not woken, because paused or waiting: ${asleep.join(", ")}.` : "";
+  const paused = lines.filter((l) => /^SKIPPED \S+ is paused/.test(l)).map((l) => l.split(" ")[1]);
+  const left = paused.length ? ` Paused and not opened: ${paused.join(", ")}.` : "";
   const names = trouble.length ? `: ${trouble.map((l) => l.split(" ", 2).join(" ")).join(", ")}` : "";
-  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits} Run dori boot before you go on.`;
+  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits}${left} Run dori boot before you go on.`;
   // The same trouble again is no news, whatever else the run did and in whatever order it met it.
   return {
     back,

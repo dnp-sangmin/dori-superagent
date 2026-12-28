@@ -63,11 +63,14 @@ export type Plan = {
   readonly unsettled: boolean;
 };
 
+/** `dryRun` names what would be done. `paused` opens paused lanes without an agent too. */
+export type RestoreOptions = { readonly dryRun?: boolean; readonly paused?: boolean };
+
 export const planRestore = async (
   deps: FlowDeps,
   rts: ChosenRuntimes,
   journal: Journal,
-  dryRun: boolean,
+  { dryRun = false, paused = false }: RestoreOptions,
 ): Promise<Plan> => {
   const { config } = deps;
   const lines: string[] = [];
@@ -197,6 +200,11 @@ export const planRestore = async (
     }
     const session = sessionFor(lane);
     if (old && (await settledIn(old, lane, session))) return;
+    // Whoever paused it may have ended its agent on purpose, or gone on with the session on another machine.
+    if (status === "paused" && !paused) {
+      lines.push(`SKIPPED ${lane.key} is paused and has no agent; dori restore --paused opens it`);
+      return;
+    }
     // `dori launch` writes the lane down before its agent shows.
     if (deps.clock.now() - Date.parse(lane.openedAt) < LAUNCHING_MS) unsettled = true;
     const elsewhere = runningAs(table, lane, session);

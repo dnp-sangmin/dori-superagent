@@ -42,11 +42,17 @@ test("a lane that is alive, paused, finished or closed is not spoken to", async 
 
   const r = await restoreLanes(w.deps());
 
-  expect(r.lines).toEqual([
-    "LIVE lane-1 hc:t71",
-    "SKIPPED lane-3 is done-claimed",
-    "REOPENED lane-2 hc:t2 paused, so not woken",
-  ]);
+  expect(r.lines.toSorted()).toEqual(
+    [
+      "LIVE lane-1 hc:t71",
+      "SKIPPED lane-3 is done-claimed",
+      "SKIPPED lane-2 is paused and has no agent; dori restore --paused opens it",
+    ].toSorted(),
+  );
+  expect(w.starts()).toEqual([]);
+
+  const asked = await restoreLanes(w.deps(), { paused: true });
+  expect(asked.lines).toContain("REOPENED lane-2 hc:t2 paused, so not woken");
   expect(w.wakes()).toEqual([]);
   expect(w.starts()).toHaveLength(1);
 });
