@@ -65,3 +65,18 @@ test("a post from another process leaves the replies before it unread", async ()
   await new ThreadLedger(file).record("C1", "1000.000100", "1200.000100");
   expect(await watch.list()).toEqual([{ channel: "C1", rootTs: "1000.000100", seenTs: "1000.000100" }]);
 });
+
+test("a thread that is dropped while another writer is between its read and its write stays dropped, and the new one stays", async () => {
+  const file = fileOf("forget");
+  const thread = (n: number) => ({ channel: `C${n}`, rootTs: `${n}000.000100`, seenTs: `${n}000.000100` });
+  writeFileSync(file, JSON.stringify([thread(1)]));
+  let dropped: Promise<void> | undefined;
+  await underLock(state.dir, async () => {
+    // The other writer has read the file with C1 and adds C2.
+    dropped = new ThreadLedger(file).forget("C1", "1000.000100");
+    await Promise.race([dropped, Bun.sleep(300)]);
+    writeFileSync(file, JSON.stringify([thread(1), thread(2)]));
+  });
+  await dropped;
+  expect((await new ThreadLedger(file).list()).map((t) => t.channel)).toEqual(["C2"]);
+});

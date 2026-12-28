@@ -48,7 +48,10 @@ export const leadWake: Command = async ({ config }) => {
   let check: Promise<void> | undefined;
   for (let i = 1; alive(lead); i++) {
     const lines = wake.look();
-    if (lines === undefined) return print("LEAD_WAKE_REPLACED: a newer dori lead-wake reads for this lead");
+    if (lines === undefined) {
+      print("LEAD_WAKE_REPLACED: a newer dori lead-wake reads for this lead");
+      break;
+    }
     for (const line of lines) print(line);
     // A watcher that is down looks like a quiet one. Beside the loop: a slow supervisor holds no message up.
     if (i % CHECK_SERVICES_EVERY === 0 && check === undefined)
@@ -59,4 +62,6 @@ export const leadWake: Command = async ({ config }) => {
       });
     await Bun.sleep(1_000);
   }
+  // Not a return: a service check still under way would keep the process, and print after its end was said.
+  process.exit(0);
 };
