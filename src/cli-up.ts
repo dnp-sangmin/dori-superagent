@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { shq } from "./delivery.ts";
 import { prompt, type Deps } from "./harness.ts";
@@ -41,7 +41,9 @@ export function roleSession(
       spec: { name: "dori", role, container: "workspace-root", cwd, env: {}, group: groupId(d.store.root) },
       command: agent("lead.md"),
     };
-  const group = opened.lead?.group;
+  // On another runtime the lead's group names nothing: hc has this home's label, herdr picks the workspace itself.
+  const group =
+    opened.lead?.runtime === rt.kind ? opened.lead.group : rt.kind === "hc" ? groupId(d.store.root) : undefined;
   const inGroup = group === undefined ? {} : { group };
   if (role === "duty")
     return { spec: { name: "duty", role, container: "tab", cwd, env, ...inGroup }, command: agent("duty.md") };
@@ -65,6 +67,23 @@ export const upLine = (d: Deps, kind: string, at: Opened): string => {
 };
 
 /**
+ * For `dori up --resume`: where the roles work, and the agent session of the lead and duty. `refs`: the terminals that
+ * session belongs to, two of them while it moves from the first to the last. A role that sits anywhere else was opened
+ * by something else, and the id is not its own.
+ */
+export type UpState = {
+  readonly cwd: string;
+  readonly sessions: Partial<Record<Role, { readonly id: string; readonly refs: readonly string[] }>>;
+};
+const upFile = (d: Deps): string => join(d.store.root, "up.json");
+export const upState = (d: Deps): UpState | undefined =>
+  existsSync(upFile(d)) ? (JSON.parse(readFileSync(upFile(d), "utf8")) as UpState) : undefined;
+export function saveUpState(d: Deps, state: UpState): void {
+  writeFileSync(`${upFile(d)}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
+  renameSync(`${upFile(d)}.tmp`, upFile(d));
+}
+
+/**
  * Opens lead, duty, the duty loop and the hourly loop on the selected runtime and registers all four roles. herdr: the
  * lead is a new workspace's root pane, duty a tab in it, the loops splits below duty. hc: four terminals labelled with
  * this home's group.
@@ -78,6 +97,7 @@ export async function up(d: Deps, cwd: string): Promise<void> {
     d.store.setRole(role, ref);
     opened[role] = ref;
   }
+  saveUpState(d, { cwd, sessions: {} });
   console.log(upLine(d, rt.kind, opened));
 }
 

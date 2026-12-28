@@ -1,0 +1,92 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.ts";
+import { acquire, release } from "../src/loop-lock.ts";
+import { href } from "./fake.ts";
+import { captureIo } from "./inbox-setup.ts";
+import { hc, idIn, setup } from "./up-resume-setup.ts";
+
+describe("dori up --resume: whose session, whose pane", () => {
+  test("a role that something else moved since does not get the old conversation back", async () => {
+    const { d, resume, sent, reboot } = setup("hc");
+    await resume(d.store.root);
+    const first = idIn(sent()[0]);
+    await captureIo(() => main(["up", "--cwd", d.store.root], d));
+    reboot();
+    expect((await resume()).slice(0, 2)).toEqual(["NEW-CONVERSATION lead hc:t9", "NEW-CONVERSATION duty hc:t10"]);
+    expect(idIn(sent()[0])).not.toBe(first);
+    // `dori role lead REF` and `dori migrate --role lead` leave up.json as it is.
+    d.store.setRole("lead", hc("t9"));
+    const lead = idIn(sent()[0]);
+    d.store.setRole("lead", hc("tz"));
+    reboot();
+    expect((await resume())[0]).toMatch(/^NEW-CONVERSATION lead /);
+    expect(idIn(sent()[0])).not.toBe(lead);
+  });
+
+  test("a plain up leaves its directory for the first boot", async () => {
+    const { w, d, resume, reboot } = setup("hc");
+    await captureIo(() => main(["up", "--cwd", d.store.root], d));
+    reboot();
+    await resume();
+    const cwds = w.hc.calls.filter((c) => c.includes("--cwd")).map((c) => c[c.indexOf("--cwd") + 1]);
+    expect(new Set(cwds)).toEqual(new Set([d.store.root]));
+  });
+
+  test("a run cut off while a role moved is finished: the new terminal, and the messages of the old one", async () => {
+    const { d, resume } = setup("hc");
+    await resume("/w");
+    const file = join(d.store.root, "up.json");
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    state.sessions.lead.refs = ["hc:t0", "hc:t1"];
+    writeFileSync(file, JSON.stringify(state));
+    d.store.setRole("lead", hc("t0"));
+    d.store.enqueue(hc("t0"), { at: 1, from: "cli", text: "waited" });
+    expect((await resume())[0]).toBe("KEPT lead hc:t1");
+    expect(d.store.roles().lead).toEqual(hc("t1"));
+    expect(d.store.queued(hc("t1")).map((m) => m.text)).toEqual(["waited"]);
+    expect(JSON.parse(readFileSync(file, "utf8")).sessions.lead.refs).toEqual(["hc:t1"]);
+  });
+
+  test("nothing is typed where an agent may live: a shell beside it, an empty list, an agent suspended behind its shell", async () => {
+    const { w, resume } = setup("herdr");
+    await resume("/w");
+    const omo = { name: "omo", argv: ["omo"] };
+    const shell = { name: "zsh", argv: ["zsh", "-i"] };
+    for (const id of ["w1:p3", "w1:p4", "w1:p5"]) w.panes.get(id)!.foreground = "bun";
+    const lead = w.panes.get("w1:p2")!;
+    for (const [status, foreground] of [
+      ["shell", [omo, shell]],
+      ["shell", []],
+      ["idle", [shell]],
+    ] as const) {
+      Object.assign(lead, { status, foreground, ran: [] });
+      expect((await resume())[0]).toBe("KEPT lead w1:p2");
+      expect(lead.ran).toEqual([]);
+    }
+    Object.assign(lead, { status: "shell", foreground: [shell] });
+    expect((await resume())[0]).toBe("RESUMED lead w1:p2");
+  });
+
+  test("roles on two runtimes: one does not get the other's group", async () => {
+    const { w, d, resume } = setup("hc");
+    await resume("/w");
+    d.store.setRole("duty", href("w9:p9"));
+    w.calls.length = 0;
+    expect((await resume())[1]).toMatch(/^NEW-CONVERSATION duty w/);
+    expect(w.calls.find((c) => c.argv[0] === "tab")?.argv).not.toContain("--workspace");
+  });
+
+  test("a second one is refused while the first works, and the command passes its directory on", async () => {
+    const { d } = setup("hc");
+    const lock = join(d.store.root, "up.lock");
+    const held = acquire(d, lock);
+    const run = () => captureIo(() => main(["up", "--resume", "--cwd", d.store.root], d));
+    await expect(run()).rejects.toThrow("another dori up --resume runs in this home");
+    expect(d.store.roles()).toEqual({});
+    if ("nonce" in held) release(d, held.nonce, lock);
+    expect((await run()).out).toContain("OPENED lead hc:t1");
+    expect(JSON.parse(readFileSync(join(d.store.root, "up.json"), "utf8")).cwd).toBe(d.store.root);
+  });
+});
