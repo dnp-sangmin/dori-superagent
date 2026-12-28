@@ -7,6 +7,7 @@ import { laneProcesses, type Snapshot, stopLeftovers } from "./lane-processes.ts
 import { quoteForPane } from "./launch-footer.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
 import { CLOSABLE, type Found, isBare, processes, runningAs } from "./restore-plan.ts";
+import { firstWord, waitsFor } from "./restore-word.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { resolveSession } from "./session-id.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
@@ -83,7 +84,7 @@ export const openLane = async (
   deps: FlowDeps & { readonly launchEnv?: () => Record<string, string> },
   runtime: SessionRuntime,
   found: Found,
-): Promise<SessionRef> => {
+): Promise<{ readonly ref: SessionRef; readonly silent?: string | undefined }> => {
   const { config, clock, registry } = deps;
   const { model = config.defaultModel, key, cwd = config.defaultCwd } = await current(deps, found);
   const env = {
@@ -110,8 +111,12 @@ export const openLane = async (
     const command = config.agentCommand.filter(
       (part, i, all) => !part.includes("{prompt}") && !(part === "--" && all[i + 1]?.includes("{prompt}")),
     );
-    const argv = [...fill(command, { model }), "--session", found.session];
+    // Read as late as can be: a question or a pause may have come since the plan.
+    const silent = waitsFor(config, latest, cwd, found.session);
+    const word = silent === undefined ? ["--", firstWord(latest)] : [];
+    const argv = [...fill(command, { model }), "--session", found.session, ...word];
     await runtime.start(ref, argv.map(quoteForPane).join(" "));
+    return { ref, silent };
   } catch (e) {
     const kept = await runtime.close(ref, "container").then(
       () => "",
@@ -119,5 +124,4 @@ export const openLane = async (
     );
     throw new Error(`${e instanceof Error ? e.message : String(e)}${kept}`, { cause: e });
   }
-  return ref;
 };
