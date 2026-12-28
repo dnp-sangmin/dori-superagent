@@ -1,4 +1,4 @@
-import { type Clock, dayName, markOf, parseClock, type Service } from "./table.ts";
+import { type Clock, dayName, markOf, parseClock, type Service, ServiceError } from "./table.ts";
 
 /** systemd reads `%` as a specifier everywhere, and `$` as a variable in a command line. */
 const quote = (s: string): string => `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
@@ -28,7 +28,22 @@ export const starter = (s: Service): string =>
   typeof s.when === "string" ? `${s.name}.service` : `${s.name}.${"queue" in s.when ? "path" : "timer"}`;
 
 /** The systemd user units of one service, by file name. */
+/** systemd drops a time whose zone it does not know, and refuses the timer once files are already written. */
+function checkZone(s: Service): void {
+  const zone = s.env?.["TZ"];
+  if (zone === undefined || typeof s.when !== "object" || !("at" in s.when)) return;
+  const same = Intl.supportedValuesOf("timeZone").find((known) => known.toLowerCase() === zone.toLowerCase());
+  try {
+    if (same === undefined ? /^[A-Z]/.test(zone) : same === zone)
+      return void new Intl.DateTimeFormat("en", { timeZone: zone });
+  } catch {
+    // Not a zone; said below with the ones that differ in case or are an offset.
+  }
+  throw new ServiceError(`${s.name}: env.TZ ${JSON.stringify(zone)} is not a time zone such as Asia/Seoul`);
+}
+
 export function systemdFiles(s: Service, table: string): Record<string, string> {
+  checkZone(s);
   const { when } = s;
   const job = typeof when === "object";
   const description = `Description=Dori service ${s.name}`;
