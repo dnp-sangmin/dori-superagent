@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { leadIdle, settledBy, watchedRight } from "../src/cli-right.ts";
 import { loadConfig } from "../src/config.ts";
+import { machineId } from "../src/machine-name.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -175,9 +176,30 @@ test("a config that breaks stops only a watch that needs the right", async () =>
     expect((await watched.now())?.holds()).toBe(false);
     writeFileSync(file, "{");
     await expect(watched.now()).rejects.toThrow();
+    rmSync(file);
+    await expect(watched.now()).rejects.toThrow("is not there");
   } finally {
     for (const [name, was] of Object.entries({ DORI_CONFIG, DORI_MACHINE_ID }))
       if (was === undefined) delete process.env[name];
       else process.env[name] = was;
   }
+});
+
+test("the right is taken also when the whole state folder was copied after give, and only once", async () => {
+  const [old, next] = [machine("old"), machine("next")];
+  const [here, there] = [join(state.dir, "old"), join(state.dir, "next")];
+  const name = /machine=(\S+)/.exec((await next("right")).said)?.[1] ?? "";
+  await old("right", "take", "--alone");
+  await old("right", "give", name, "--lead-idle");
+  await old("right", "give", name, "--lead-idle");
+  cpSync(here, there, { recursive: true });
+  const file = join(there, `answer-right-to-${name}.json`);
+  expect(await next("right", "take", file)).toEqual({ code: 0, said: "TAKEN this machine answers" });
+  expect((await old(...post)).said).toContain("NO_ANSWER_RIGHT");
+  await next("right", "drop");
+  expect((await next("right", "take", file)).said).toContain("old one");
+});
+
+test("a system without the lock this needs is told so", () => {
+  expect(() => machineId("win32")).toThrow("needs Linux or macOS, not win32");
 });

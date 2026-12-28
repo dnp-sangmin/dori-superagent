@@ -214,7 +214,11 @@ export class AnswerRight {
       throw new AnswerRightError(`this hand-over is for ${to}, not for this machine (${this.machine})`);
     await this.update((mine) => {
       if (mine.holder === this.machine && mine.epoch === epoch) return mine;
-      if (mine.epoch >= epoch) throw new AnswerRightError("this hand-over is an old one: the right has moved since");
+      // The giver's own record, when its state folder was copied here after `give`: it names this machine, which no
+      // record that was written here does.
+      const copied = mine.holder === null && mine.to === this.machine && mine.epoch === epoch;
+      if (mine.epoch >= epoch && !copied)
+        throw new AnswerRightError("this hand-over is an old one: the right has moved since");
       // The threads first: a machine that may answer but reads from an old place would answer twice.
       replaceDurably(join(this.stateDir, "slack-threads.json"), threads);
       return { holder: this.machine, epoch };

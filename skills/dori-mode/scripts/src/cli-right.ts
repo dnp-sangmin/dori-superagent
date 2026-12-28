@@ -1,10 +1,10 @@
 /** dori right: which machine may answer, and handing that over. */
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { AnswerRight } from "./answer-right.ts";
 import { type Cli, type Command, die } from "./cli-context.ts";
-import { type DoriConfig, loadConfig } from "./config.ts";
+import { configPath, type DoriConfig, loadConfig } from "./config.ts";
 import { readHandover } from "./handover.ts";
 import { machineId, machineName } from "./machine-name.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
@@ -27,6 +27,8 @@ export const watchedRight = (config: DoriConfig) => {
   let right = answerRight(config);
   const now = async () => {
     try {
+      // No file reads as no setting, but one that a tool is just replacing is no word that the setting is gone.
+      if (right && !existsSync(configPath())) throw new Error(`${configPath()} is not there`);
       right = answerRight(await loadConfig());
     } catch (e) {
       if (right) throw e;
