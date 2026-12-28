@@ -66,6 +66,10 @@ export type Plan = {
 /** `dryRun` names what would be done. `paused` opens paused lanes without an agent too. */
 export type RestoreOptions = { readonly dryRun?: boolean; readonly paused?: boolean };
 
+/** Before a session was read out of its file's path, sync wrote the path down. */
+const recordedId = ({ session }: Lane): string | undefined =>
+  (/_([0-9a-f-]{36})\.jsonl$/.exec(session ?? "")?.[1] ?? session) || undefined;
+
 export const planRestore = async (
   deps: FlowDeps,
   rts: ChosenRuntimes,
@@ -89,9 +93,8 @@ export const planRestore = async (
    * so it counts when a process proved it or its first message names this lane, and never when two lanes hold it.
    */
   const sessionFor = (lane: Lane): string | undefined => {
-    // Before a session was read out of its file's path, sync wrote the path down.
-    const recorded = (/_([0-9a-f-]{36})\.jsonl$/.exec(lane.session ?? "")?.[1] ?? lane.session) || undefined;
-    const shared = lanes.some((l) => l.key !== lane.key && statusOf(l) !== "closed" && l.session === recorded);
+    const recorded = recordedId(lane);
+    const shared = lanes.some((l) => l.key !== lane.key && statusOf(l) !== "closed" && recordedId(l) === recorded);
     const proved = lane.sessionVia === "argv" || lane.sessionVia === "child-env";
     if (recorded && ((proved && !shared) || sessionNamesLane(config.sessionsDir, cwdOf(lane), recorded, lane.key)))
       return recorded;
@@ -165,6 +168,8 @@ export const planRestore = async (
       const ours =
         (session !== undefined && hit.id === session) ||
         names(cmd, lane, session) ||
+        // Known by start time only: enough to see that all is as recorded, not to open that session again.
+        (hit.id !== "" && hit.id === recordedId(lane) && old.id !== config.leadPane) ||
         (proved && sessionNamesLane(config.sessionsDir, cwdOf(lane), hit.id, lane.key));
       if (ours) {
         if (!session || !wakeLater({ lane, ref: old, session })) lines.push(`LIVE ${lane.key} ${formatRef(old)}`);

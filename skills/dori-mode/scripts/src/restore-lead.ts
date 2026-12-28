@@ -10,6 +10,7 @@ import { sendVerified } from "./sessions.ts";
 /** What the lead is told of a run's lines. */
 const leadNews = (
   lines: readonly string[],
+  hcLead: string | undefined,
 ): { readonly back: number; readonly trouble: string; readonly text: string } => {
   const trouble = lines.filter((l) => !/^(LIVE|SKIPPED|WOKEN|REOPENED) /.test(l));
   const back = lines.filter((l) => /^(WOKEN|REOPENED) /.test(l)).length;
@@ -17,8 +18,13 @@ const leadNews = (
   const waits = asleep.length ? ` Not woken, because paused or waiting: ${asleep.join(", ")}.` : "";
   const paused = lines.filter((l) => /^SKIPPED \S+ is paused/.test(l)).map((l) => l.split(" ")[1]);
   const left = paused.length ? ` Paused and not opened: ${paused.join(", ")}.` : "";
+  // The woken are told by their wake text; these get none.
+  const id =
+    hcLead && asleep.length + paused.length
+      ? ` Those lanes may still have an old terminal id of yours: with your answer tell them it is ${hcLead}.`
+      : "";
   const names = trouble.length ? `: ${trouble.map((l) => l.split(" ", 2).join(" ")).join(", ")}` : "";
-  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits}${left} Run dori boot before you go on.`;
+  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits}${left}${id} Run dori boot before you go on.`;
   // The same trouble again is no news, whatever else the run did and in whatever order it met it.
   return {
     back,
@@ -56,8 +62,8 @@ export const tellLead = async (
   journal: Journal,
   lines: string[],
 ): Promise<void> => {
-  const { back, trouble, text: news } = leadNews(lines);
   if (!config.leadPane) return;
+  const { back, trouble, text: news } = leadNews(lines, rts.lead.kind === "hc" ? config.leadPane : undefined);
   if (trouble === "") journal.told = undefined; // the same trouble later on is news again
   // Nothing new, or the trouble the lead knows of. What it was not up to hear in an earlier run still goes.
   const quiet = back === 0 && (trouble === "" || journal.told === trouble);

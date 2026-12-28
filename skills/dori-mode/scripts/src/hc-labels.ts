@@ -3,6 +3,7 @@ import type { FlowDeps } from "./done-flow.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { iso, type Runner, runtimesOf } from "./run.ts";
 import { procTable, resolveSession } from "./session-id.ts";
+import { statusLookup } from "./sessions.ts";
 
 /** hc's exit code for a terminal it does not have, and the one of a machine without hc. */
 const NO_TERMINAL: ReadonlySet<number> = new Set([3, 127]);
@@ -34,6 +35,9 @@ const runsIn = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<bool
   return (hit.via === "argv" || hit.via === "child-env") && hit.id === lane.session;
 };
 
+/** Adopted before dori wrote down what the terminal had been opened as. */
+const adoptedEarlier = (lane: Lane): boolean => lane.model === undefined && lane.adoptedLabel === undefined;
+
 /** Who lives in a lane's terminal when it is not the lane: hc gives old ids out again after a restart, to a role as well. */
 export const otherHolder = async (deps: FlowDeps, ref: SessionRef, lane: Lane): Promise<string | undefined> => {
   const labels = await hcLabels(deps.run, ref);
@@ -42,12 +46,13 @@ export const otherHolder = async (deps: FlowDeps, ref: SessionRef, lane: Lane): 
   // An adopted terminal keeps what it was opened as. Lanes adopted before that was written down have no model on record,
   // and are known by the closed lane the label names, or by their session.
   if (lane.adoptedLabel === openedAs(labels)) return undefined;
-  if (openedAs(labels) === "" && lane.model === undefined && lane.adoptedLabel === undefined) return undefined;
+  if (openedAs(labels) === "" && adoptedEarlier(lane)) return undefined;
   const { lanes } = await deps.registry.scan();
   const claims = (l: Lane) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(ref);
   const closed = lanes.some((l) => l.key === label && statusOf(l) === "closed");
   if (closed && !lanes.some((l) => l.key !== lane.key && claims(l))) return undefined;
-  if (await runsIn(deps, ref, lane)) return undefined;
+  // No proof for the others: `dori sync --write` can have taken the session from whoever has the terminal now.
+  if (adoptedEarlier(lane) && (await runsIn(deps, ref, lane))) return undefined;
   return label === undefined ? openedAs(labels) || "another program" : `lane ${label}`;
 };
 
@@ -56,11 +61,15 @@ export const otherHolder = async (deps: FlowDeps, ref: SessionRef, lane: Lane): 
  * its pause, nudge or close would go to the lane living there, and a claim made from there would be taken for its own.
  */
 export const giveUpIds = async (deps: FlowDeps): Promise<void> => {
-  for (const { key, sessionRef: ref } of (await deps.registry.scan()).lanes) {
+  const { lanes } = await deps.registry.scan();
+  for (const { key, sessionRef: ref } of lanes) {
     const lane = await deps.registry.read(key);
     if (!lane || statusOf(lane) === "closed" || !ref) continue;
     const holder = await otherHolder(deps, ref, lane).catch(() => undefined); // not told: as it was
     if (!holder) continue;
+    // A label nobody here knows says too little of a lane adopted earlier: while an agent runs there, it may be its own.
+    const known = lanes.some((l) => holder === `lane ${l.key}`);
+    if (adoptedEarlier(lane) && !known && (await statusLookup(runtimesOf(deps), ref)).status !== undefined) continue;
     const latest = await deps.registry.read(key); // closed or moved while hc was asked: that holds
     if (!latest || statusOf(latest) === "closed" || !latest.sessionRef) continue;
     if (formatRef(latest.sessionRef) !== formatRef(ref)) continue;

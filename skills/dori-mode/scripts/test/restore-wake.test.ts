@@ -168,3 +168,14 @@ test("trouble that went away and came back is told to the lead again", async () 
   }
   expect(after).toEqual([1, 1, 1, 2]);
 });
+
+test("the lead on hc hears which lanes may still have an old id of its terminal", async () => {
+  w.world.terminals["t90"] = hcTerm({ labels: { "dori.role": "lead" } });
+  await w.register(lane(1), lane(2));
+  new Reports(w.state.dir).report("lane-1", "question", "A or B?", 0);
+  const d = w.deps();
+  await restoreLanes({ ...d, config: { ...d.config, leadPane: "t90" } });
+  const news = hcSent(w.world).find((text) => text.startsWith("[DORI]"));
+  expect(news).toContain("waiting: lane-1. Those lanes may still have an old terminal id of yours");
+  expect(news).toContain("tell them it is t90.");
+});

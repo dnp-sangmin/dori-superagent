@@ -1,6 +1,7 @@
 import { formatRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession } from "./goal-record.ts";
+import { otherHolder } from "./hc-labels.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { runtimesOf } from "./run.ts";
 import { procTable, resolveSession, type SessionHit } from "./session-id.ts";
@@ -33,9 +34,15 @@ export const syncRegistry = async (deps: FlowDeps, write: boolean): Promise<Sync
   for (const lane of lanes) {
     const session = lane.sessionRef ? live.get(formatRef(lane.sessionRef)) : undefined;
     if (!session) drift.push(`${lane.key}: pane ${lane.pane ?? "(none)"} is gone but the lane is ${statusOf(lane)}`);
-    const hit = session
-      ? checked(lane, session.cwd ?? "", await resolveSession(session.ref, session.cwd ?? "", table, resolveDeps))
-      : { id: "", via: "none" };
+    // hc gives old ids out again after a restart: what runs there then is not this lane's session.
+    const holder =
+      session &&
+      (await otherHolder(deps, session.ref, lane).catch((e: unknown) => (e instanceof Error ? e.message : String(e))));
+    if (holder) drift.push(`${lane.key}: its terminal ${lane.pane ?? ""} is not its own any more (${holder})`);
+    const hit =
+      session && !holder
+        ? checked(lane, session.cwd ?? "", await resolveSession(session.ref, session.cwd ?? "", table, resolveDeps))
+        : { id: "", via: "none" };
     if (lane.session && hit.id && hit.id !== lane.session)
       drift.push(`${lane.key}: pane now runs session ${hit.id} (registry has ${lane.session})`);
     if (!lane.done) drift.push(`${lane.key}: empty Done line, so a done claim can never close it`);

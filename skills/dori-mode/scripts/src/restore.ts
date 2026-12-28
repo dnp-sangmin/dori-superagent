@@ -25,6 +25,7 @@ import { sendVerified, statusLookup } from "./sessions.ts";
 const BATCH = 3;
 const POLL_MS = 2_000;
 const SETTLED: ReadonlySet<string> = new Set(["idle", "working", "done", "blocked", "error"]);
+const CALL_MS = 60_000;
 const RUNTIME_TRIES = 30;
 /** An agent gets at least as long to show as `dori launch` gives it. */
 const FIRST_CHECK_SECONDS = 20;
@@ -45,11 +46,13 @@ type Restored = { readonly exitCode: number; readonly lines: string[] };
 
 /** One run at a time in a home: two would each open the lanes they both saw down. */
 export const restoreLanes = async (deps: RestoreDeps, options: RestoreOptions = {}): Promise<Restored> => {
-  if (options.dryRun) return restoreHeld(deps, options);
+  // Right after a boot a call can hang; without an end to it the lock would be held, and every later run refused.
+  const limited: RestoreDeps = { ...deps, run: (argv, opts) => deps.run(argv, { timeoutMs: CALL_MS, ...opts }) };
+  if (options.dryRun) return restoreHeld(limited, options);
   const dir = join(deps.config.stateDir, "restore");
   mkdirSync(dir, { recursive: true });
   try {
-    return await underLock(dir, () => restoreHeld(deps, options), undefined, false);
+    return await underLock(dir, () => restoreHeld(limited, options), undefined, false);
   } catch (e) {
     if (!(e instanceof LockHeldError)) throw e;
     return { exitCode: 1, lines: ["RUNNING another dori restore is at work in this home"] };

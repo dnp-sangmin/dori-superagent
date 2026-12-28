@@ -213,3 +213,19 @@ test("a runtime that never answers, or a system that does not name its boot, end
   });
   expect(w.starts()).toEqual([]);
 });
+
+test("a healthy lane whose session is known by its start time only is live, and every call has an end", async () => {
+  w.world.terminals["t71"] = hcTerm({ pid: 900 });
+  w.hands.table = "900 1 zsh\n901 900 omo --model m";
+  w.sessionFile(1, "hello");
+  await w.register(lane(1, { sessionVia: "start-time" }));
+  const d = w.deps();
+  const limits = new Set<number | undefined>();
+  const run: Runner = async (argv, opts) => {
+    limits.add(opts?.timeoutMs);
+    if (argv.includes("lstart=")) return { code: 0, out: "2026-01-01T11:30:00Z", err: "" };
+    return d.run(argv, opts);
+  };
+  expect(await restoreLanes({ ...d, run })).toEqual({ exitCode: 0, lines: ["LIVE lane-1 hc:t71"] });
+  expect([...limits]).toEqual([60_000]);
+});
