@@ -8,6 +8,7 @@ import { quoteForPane } from "./launch-footer.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
 import { jobUnder } from "./restore-jobs.ts";
 import { busy, type Found, isBare, processes, runningAs } from "./restore-plan.ts";
+import { firstWord, waitsFor } from "./restore-word.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { ALL_PS_ARGV, descendants, type Proc, resolveSession } from "./session-id.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
@@ -96,7 +97,7 @@ export const openLane = async (
   deps: FlowDeps & { readonly launchEnv?: () => Record<string, string> },
   runtime: SessionRuntime,
   found: Found,
-): Promise<SessionRef> => {
+): Promise<{ readonly ref: SessionRef; readonly silent?: string | undefined }> => {
   const { config, clock, registry } = deps;
   const { model = config.defaultModel, key, cwd = config.defaultCwd } = await current(deps, found);
   const env = {
@@ -115,7 +116,9 @@ export const openLane = async (
     // ended: it would take them for finished.
     const stopped = ran.length > 0 ? `; ${await stopLeftovers(deps.run, ran)}` : "";
     const { tab: _tab, ...latest } = await current(deps, found);
-    const note = `reopened in ${formatRef(ref)}${stopped}`;
+    // Read as late as can be: a question or a pause may have come since the plan.
+    const silent = waitsFor(config, latest, cwd, found.session);
+    const note = `reopened in ${formatRef(ref)}${stopped}${silent ? `; not told to go on: ${silent}` : ""}`;
     await registry.write({
       ...latest,
       ...sessionFields(ref),
@@ -126,8 +129,10 @@ export const openLane = async (
     const command = config.agentCommand.filter(
       (part, i, all) => !part.includes("{prompt}") && !(part === "--" && all[i + 1]?.includes("{prompt}")),
     );
-    const argv = [...fill(command, { model }), "--session", found.session];
+    const word = silent === undefined ? ["--", firstWord(config, latest)] : [];
+    const argv = [...fill(command, { model }), "--session", found.session, ...word];
     await runtime.start(ref, argv.map(quoteForPane).join(" "));
+    return { ref, silent };
   } catch (e) {
     const kept = await runtime.close(ref, "container").then(
       () => "",
@@ -135,7 +140,6 @@ export const openLane = async (
     );
     throw new Error(`${reasonOf(e)}${kept}`, { cause: e });
   }
-  return ref;
 };
 
 /** Says so when another process holds the session too, as when herdr put the old pane's agent back after all. */
