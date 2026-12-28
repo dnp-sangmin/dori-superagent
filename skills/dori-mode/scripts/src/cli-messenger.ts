@@ -35,14 +35,17 @@ const send: Command = async (cli) => {
   if (platform === "slack") {
     const ts = present("edit");
     const threadTs = present("thread");
+    const right = answerRight(config);
     const slack = new Slack(
       fetchHttp,
       realClock,
       slackAuth(envSlackToken() ?? die(NO_SLACK_TOKEN)),
       undefined,
       new ThreadLedger(`${config.stateDir}/slack-threads.json`),
-      answerRight(config),
+      right,
     );
+    // Before a draft is claimed: one that was never sent must stay a draft.
+    right?.require();
     if (ts !== undefined) await slack.edit(to, ts, text);
     else await deliver(cli, async () => (await slack.post(to, text, threadTs)).ts);
   } else if (platform === "telegram") {
@@ -185,13 +188,17 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
     );
     await mark();
   };
-  let reading: boolean | undefined;
+  const says = {
+    read: "INBOUND_READING slack",
+    waiting: "INBOUND_WAITING slack: this machine does not answer",
+    "handing over": "INBOUND_PAUSED slack: the right is being handed over; answer what you have read",
+  };
+  let last: keyof typeof says | undefined;
   await every(minutes, async () => {
     if (!right) return poll();
-    const read = await right.read(poll);
-    if (read !== reading)
-      console.log(read ? "INBOUND_READING slack" : "INBOUND_WAITING slack: this machine does not answer");
-    reading = read;
+    const now = await right.read(poll);
+    if (now !== last) console.log(says[now]);
+    last = now;
   });
 };
 

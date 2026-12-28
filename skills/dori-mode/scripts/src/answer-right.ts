@@ -26,6 +26,8 @@ export class AnswerRightError extends MessengerError {
 }
 
 const POLL_MS = 50;
+/** Nobody holds a lock alone for longer than a few file writes, so a longer wait means that the lock does not work here. */
+const SHORT_WAIT = 200;
 const LOCK_SH = 1,
   LOCK_EX = 2,
   LOCK_NB = 4;
@@ -43,7 +45,7 @@ const flush = (path: string): void => {
 export const machineName = (id: string): string => {
   if (!/^[0-9a-f-]{32,36}$/i.test(id.trim()))
     throw new AnswerRightError(
-      "this machine has no id of its own, so it cannot hold the answer right: write 32 random hex digits to /etc/machine-id",
+      "this machine has no id of its own, so it cannot hold the answer right: set DORI_MACHINE_ID to 32 random hex digits that no other machine has",
     );
   return createHash("sha256").update(id.trim().toLowerCase()).digest("hex").slice(0, 12);
 };
@@ -78,8 +80,17 @@ export class AnswerRight {
     return this.state().holder === this.machine;
   }
 
-  private save(state: State): void {
-    this.replace("answer-right.json", state);
+  /**
+   * The only way the record changes: `next` sees what is there now, and throws when that is not what it expects. A
+   * command that waited must not write back what was true before.
+   */
+  private async update(next: (now: State) => State): Promise<State> {
+    const change = () => {
+      const state = next(this.state());
+      this.replace("answer-right.json", state);
+      return state;
+    };
+    return this.locked("state", LOCK_EX, change, SHORT_WAIT);
   }
 
   /** On the disk before it returns: a right given away must not come back with the power. */
@@ -97,37 +108,50 @@ export class AnswerRight {
    * Reads and writes share their lock; a hand-over takes it alone. The kernel drops it with its process, so a killed
    * holder never keeps it.
    */
-  private async locked<T>(what: "read" | "write", mode: number, section: () => T | Promise<T>): Promise<T> {
+  private async locked<T>(what: string, mode: number, section: () => T | Promise<T>, tries = Infinity): Promise<T> {
     mkdirSync(this.stateDir, { recursive: true });
     const fd = openSync(join(this.stateDir, `answer-right.${what}.lock`), "a");
     try {
-      while (this.flock(fd, mode | LOCK_NB) !== 0) await this.clock.sleep(POLL_MS);
+      for (let left = tries; this.flock(fd, mode | LOCK_NB) !== 0; left--) {
+        if (left <= 1)
+          throw new AnswerRightError(`the ${what} lock of the answer right in ${this.stateDir} is not free`);
+        await this.clock.sleep(POLL_MS);
+      }
       return await section();
     } finally {
       closeSync(fd);
     }
   }
 
-  /** Runs one write to the messenger, or refuses it. A hand-over waits until every write that got in here is over. */
-  async write<T>(send: () => Promise<T>): Promise<T> {
-    return this.locked("write", LOCK_SH, () => {
-      const { holder, to } = this.state();
-      if (holder === this.machine) return send();
-      const where = to ? `it went to ${to}` : "it was never given here";
-      throw new AnswerRightError(
-        `NO_ANSWER_RIGHT nothing was sent: this machine (${this.machine}) may not answer; ${where}`,
-      );
-    });
+  /** Throws what a write would be refused with. */
+  require(): void {
+    const { holder, to } = this.state();
+    if (holder === this.machine) return;
+    const where = to ? `it went to ${to}` : "it was never given here";
+    throw new AnswerRightError(
+      `NO_ANSWER_RIGHT nothing was sent: this machine (${this.machine}) may not answer; ${where}`,
+    );
   }
 
-  /** Runs one poll of the inbox; false, with nothing read or marked, while this machine may not answer. */
-  async read(poll: () => Promise<void>): Promise<boolean> {
-    return this.locked("read", LOCK_SH, async () => {
+  /** Runs one write to the messenger, or refuses it. A hand-over waits until every write that got in here is over. */
+  async write<T>(send: () => Promise<T>): Promise<T> {
+    const guarded = () => {
+      this.require();
+      return send();
+    };
+    return this.locked("write", LOCK_SH, guarded, SHORT_WAIT);
+  }
+
+  /** Runs one poll of the inbox. In the other two states nothing is read or marked. */
+  async read(poll: () => Promise<void>): Promise<"read" | "waiting" | "handing over"> {
+    const guarded = async () => {
       const { holder, closingUntil = 0 } = this.state();
-      if (holder !== this.machine || this.clock.now() < closingUntil) return false;
+      if (holder !== this.machine) return "waiting";
+      if (this.clock.now() < closingUntil) return "handing over";
       await poll();
-      return true;
-    });
+      return "read";
+    };
+    return this.locked("read", LOCK_SH, guarded, SHORT_WAIT);
   }
 
   /**
@@ -136,27 +160,48 @@ export class AnswerRight {
    * takes its own time between two looks.
    */
   async give(to: string, settled: () => Promise<boolean>, waitMs: number): Promise<Handover> {
-    const now = this.state();
     if (to === this.machine) throw new AnswerRightError("the right cannot be given to this same machine");
-    if (now.holder === null && now.to !== undefined && now.to !== to)
+    return this.locked("give", LOCK_EX, () => this.giveAlone(to, settled, waitMs), 1);
+  }
+
+  private async giveAlone(to: string, settled: () => Promise<boolean>, waitMs: number): Promise<Handover> {
+    const now = this.state();
+    if (now.holder === null && now.to === undefined) throw new AnswerRightError("this machine never held the right");
+    if (now.holder === null && now.to !== to)
       throw new AnswerRightError(`the right already went to ${now.to}; only that machine can give it on`);
     if (now.holder !== null && now.holder !== this.machine)
       throw new AnswerRightError("this machine does not hold the right");
-    if (now.holder === null && now.to === undefined) throw new AnswerRightError("this machine never held the right");
-    if (now.holder === this.machine) {
-      const deadline = this.clock.now() + waitMs;
-      this.save({ holder: this.machine, epoch: now.epoch, closingUntil: deadline + 60_000 });
-      await this.locked("read", LOCK_EX, () => {}); // the poll that was running has printed what it read
-      while (!(await settled())) {
-        if (this.clock.now() < deadline) continue;
-        this.save({ holder: this.machine, epoch: now.epoch });
-        throw new AnswerRightError(
-          "the lead did not finish what it has read in time; nothing changed, this machine still answers",
-        );
-      }
-      this.save({ holder: null, epoch: now.epoch + 1, to });
-    }
+    if (now.holder === this.machine) await this.stopAnswering(now, to, settled, waitMs);
+    // Every post that was under way is over once this lock is free.
     return this.locked("write", LOCK_EX, () => ({ to, epoch: this.state().epoch, threads: this.threads() }));
+  }
+
+  private async stopAnswering(from: State, to: string, settled: () => Promise<boolean>, waitMs: number): Promise<void> {
+    let mine = from;
+    const change = async (next: State) => {
+      mine = await this.update((now) => {
+        if (JSON.stringify(now) !== JSON.stringify(mine))
+          throw new AnswerRightError("the right was changed by another command meanwhile; this one wrote nothing");
+        return next;
+      });
+    };
+    const held = { holder: this.machine, epoch: from.epoch };
+    const pause = () => change({ ...held, closingUntil: this.clock.now() + waitMs + 60_000 });
+    await pause();
+    await this.locked("read", LOCK_EX, () => {}); // the poll that was running has printed what it read
+    await pause(); // that may have taken minutes, and the lead gets its whole time
+    const deadline = this.clock.now() + waitMs;
+    while (!(await settled())) {
+      if (this.clock.now() < deadline) continue;
+      await change(held);
+      throw new AnswerRightError(
+        "the lead did not finish what it has read in time; nothing changed, this machine still answers",
+      );
+    }
+    // Past this time reading has gone on by itself, and there may be a message that nobody has answered.
+    if (this.clock.now() >= (mine.closingUntil ?? 0))
+      throw new AnswerRightError("this machine slept through the hand-over; nothing changed, it still answers");
+    await change({ holder: null, epoch: from.epoch + 1, to });
   }
 
   private threads(): LedgerThread[] {
@@ -172,27 +217,25 @@ export class AnswerRight {
   async take({ to, epoch, threads }: Handover): Promise<void> {
     if (to !== this.machine)
       throw new AnswerRightError(`this hand-over is for ${to}, not for this machine (${this.machine})`);
-    await this.locked("write", LOCK_EX, () => {
-      const mine = this.state();
-      if (mine.holder === this.machine && mine.epoch === epoch) return;
+    await this.update((mine) => {
+      if (mine.holder === this.machine && mine.epoch === epoch) return mine;
       if (mine.epoch >= epoch) throw new AnswerRightError("this hand-over is an old one: the right has moved since");
       // The threads first: a machine that may answer but reads from an old place would answer twice.
       this.replace("slack-threads.json", threads);
-      this.save({ holder: this.machine, epoch });
+      return { holder: this.machine, epoch };
     });
   }
 
   /** The first right of all, or the one of a machine that is gone. The caller has seen that no other machine answers. */
   async takeAlone(): Promise<void> {
     // The time, so that a machine that was away does not take a later hand-over from here for an old one.
-    const epoch = () => Math.max(this.state().epoch + 1, Math.floor(this.clock.now() / 1000));
-    await this.locked("write", LOCK_EX, () => this.save({ holder: this.machine, epoch: epoch() }));
+    const seconds = Math.floor(this.clock.now() / 1000);
+    await this.update(({ epoch }) => ({ holder: this.machine, epoch: Math.max(epoch + 1, seconds) }));
   }
 
   /** Stops answering here, with nobody to answer instead: for a machine that comes back after its right was taken. */
   async drop(): Promise<void> {
-    const { epoch } = this.state();
-    this.save({ holder: null, epoch });
+    await this.update(({ epoch }) => ({ holder: null, epoch }));
     await this.locked("write", LOCK_EX, () => {});
   }
 }

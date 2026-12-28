@@ -86,12 +86,12 @@ test("the next machine reads on from where the old one stopped, and waits withou
   writeFileSync(join(root, "old", "slack-threads.json"), JSON.stringify(threads));
   let polls = 0;
   const poll = async () => void polls++;
-  expect([await next.read(poll), await old.read(poll), polls]).toEqual([false, true, 1]);
+  expect([await next.read(poll), await old.read(poll), polls]).toEqual(["waiting", "read", 1]);
   // While the lead finishes what it read, nothing more is read.
-  const handover = await old.give("next", async () => !(await old.read(poll)), 1000);
+  const handover = await old.give("next", async () => (await old.read(poll)) === "handing over", 1000);
   await next.take(handover);
   expect(JSON.parse(readFileSync(join(root, "next", "slack-threads.json"), "utf8"))).toEqual(threads);
-  expect([await old.read(poll), await next.read(poll), polls]).toEqual([false, true, 2]);
+  expect([await old.read(poll), await next.read(poll), polls]).toEqual(["waiting", "read", 2]);
 });
 
 test("a lead that does not finish in time keeps the right and reads on", async () => {
@@ -102,7 +102,7 @@ test("a lead that does not finish in time keeps the right and reads on", async (
     return false;
   };
   await expect(giver.give("next", busy, 20)).rejects.toThrow("nothing changed");
-  expect(await giver.read(async () => {})).toBe(true);
+  expect(await giver.read(async () => {})).toBe("read");
 });
 
 test("a hand-over that was cut off is made again; a used, foreign or old one is refused", async () => {
@@ -132,4 +132,40 @@ test("an unreadable right file refuses the write, and a machine without an id ha
   await expect(slackOf(old, posted).post("C1", "hello")).rejects.toThrow();
   expect(posted).toEqual([]);
   expect(() => machineName("\n")).toThrow("no id of its own");
+});
+
+test("a second hand-over is refused while one runs, and one that waited cannot bring the right back", async () => {
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<boolean>();
+  const waits = () => {
+    asked.resolve();
+    return answer.promise;
+  };
+  const giving = old.give("next", waits, 0);
+  await asked.promise;
+  await expect(old.give("third", settled, 0)).rejects.toThrow("not free");
+  // The other machine is made to answer while this one still waits for its lead.
+  await old.drop();
+  await next.takeAlone();
+  answer.resolve(false);
+  await expect(giving).rejects.toThrow("changed by another command");
+  expect([old.holds(), next.holds()]).toEqual([false, true]);
+});
+
+test("a machine that slept until reading went on keeps the right", async () => {
+  let now = 0;
+  const giver = on("old", { ...clock, now: () => now });
+  const sleeps = async () => {
+    now += 3_600_000;
+    return true;
+  };
+  await expect(giver.give("next", sleeps, 1000)).rejects.toThrow("slept");
+  expect(old.holds()).toBe(true);
+});
+
+test("a file system without a working lock refuses the write instead of hanging", async () => {
+  const broken = new AnswerRight(join(root, "old"), "old", clock, () => -1);
+  const posted: string[] = [];
+  await expect(slackOf(broken, posted).post("C1", "hello")).rejects.toThrow("not free");
+  expect(posted).toEqual([]);
 });

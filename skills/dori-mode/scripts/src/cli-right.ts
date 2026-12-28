@@ -8,6 +8,8 @@ import type { DoriConfig } from "./config.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
 
 const machineId = (): string => {
+  const given = process.env["DORI_MACHINE_ID"];
+  if (given) return given;
   const file = "/etc/machine-id"; // a container often has none
   if (process.platform === "linux") return existsSync(file) ? readFileSync(file, "utf8") : "";
   const out = Bun.spawnSync(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]).stdout.toString();
@@ -52,6 +54,7 @@ export const right: Command = async (cli) => {
       die(
         "no leadPane in the config: look at the lead yourself, and pass --lead-idle once it has answered everything it read",
       );
+    if (!/^[0-9a-f]{12}$/.test(to)) die(`${to} is not a machine name: \`dori right\` on the other machine prints it`);
     const settled = values["lead-idle"] ? async () => true : leadSettled(cli);
     const wait = Number(opt("wait") ?? 300);
     if (!(wait >= 0)) die("--wait must be a number of seconds");
