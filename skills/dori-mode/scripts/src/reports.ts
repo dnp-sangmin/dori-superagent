@@ -101,28 +101,37 @@ const COMPACTION_FAILED =
   /compaction (?:failed|failure|error)|failed to compact|error (?:during|in) compaction|auto-?compaction failed/gi;
 
 const inputAt = (visible: string): number => [...visible.matchAll(/^\s*❯/gm)].at(-1)?.index ?? visible.length;
+/** omo's input box: what stands in it unsent, the text above it, and the footer under its rule. */
+const inputBox = (screen: string) => {
+  const visible = Bun.stripANSI(screen);
+  const at = inputAt(visible);
+  const rows = visible.slice(at).trimStart().split("\n");
+  const rule = rows.findIndex((row) => /^\s*─{3}/.test(row));
+  if (rule < 1) return undefined;
+  const typed = rows.slice(0, rule).join("\n").replace("❯", "").trim();
+  return { typed, above: visible.slice(0, at), footer: rows.slice(rule + 1).join("\n") };
+};
+
+/** Whether someone's unsent text stands in the lane's input. A line typed there would send that text along. */
+export const hasDraft = (screen: string): boolean => Boolean(inputBox(screen)?.typed);
+
 /**
  * The lane's turn ended because the model provider failed, and any message starts it again. omo says so under its input:
- * `failed · provider_error`, or, once a goal gave up trying, that goal's cap with the provider's error as the last thing
- * said above the input. A failed compaction is not this: a message cannot restart it. A draft in the input means a person
- * is at the pane already.
+ * `failed · provider_error`, or, once a goal gave up trying, that goal's cap with the provider's error among the last
+ * things said above the input. A failed compaction is not this: a message cannot restart it.
  */
 export const stoppedByProvider = (screen: string): boolean => {
-  const visible = Bun.stripANSI(screen);
-  if (visible.search(COMPACTION_FAILED) >= 0) return false;
-  const at = inputAt(visible);
-  const [input = "", rule = "", ...under] = visible.slice(at).trimStart().split("\n");
-  if (input.trim() !== "❯" || !/^\s*─{3}/.test(rule)) return false;
-  const footer = under.join("\n");
-  if (footer.includes("failed · provider_error")) return true;
-  const last = visible
-    .slice(0, at)
+  const box = inputBox(screen);
+  if (!box || box.typed || Bun.stripANSI(screen).search(COMPACTION_FAILED) >= 0) return false;
+  if (box.footer.includes("failed · provider_error")) return true;
+  const last = box.above
     .split("\n")
     .filter((row) => row.trim())
     .slice(-8)
     .join("\n");
   return (
-    footer.includes("Goal blocked: continuation cap reached") && last.includes("The model provider could not complete")
+    box.footer.includes("Goal blocked: continuation cap reached") &&
+    last.includes("The model provider could not complete")
   );
 };
 
