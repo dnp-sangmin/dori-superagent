@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
 
 import { Reports } from "../src/reports.ts";
 import { restoreLanes } from "../src/restore.ts";
@@ -82,4 +83,46 @@ test("a process list that cannot be read opens nothing", async () => {
   await w.register(lane(1));
   w.hands.table = "";
   expect(await restoreLanes(w.deps())).toEqual({ exitCode: 1, lines: ["RESTORE ps lists no process"] });
+});
+
+test("a lane whose question or done claim was answered is woken like any other", async () => {
+  await w.register(
+    lane(1),
+    lane(2, { status: "not-done", objection: { at: "2026-01-01T11:50:00.000Z", reasons: ["no"] } as never }),
+    lane(3),
+  );
+  const reports = new Reports(w.state.dir);
+  const asked = Date.parse("2026-01-01T11:40:00.000Z");
+  for (const [key, kind] of [
+    ["lane-1", "question"],
+    ["lane-2", "done"],
+    ["lane-3", "question"],
+  ] as const)
+    reports.report(key, kind, "said", asked);
+  w.sessionFile(1, "[linux-lead] take A", "2026-01-01T11:45:00.000Z");
+  w.sessionFile(3, "[LEAD] an older word", "2026-01-01T11:35:00.000Z");
+  expect(plain((await restoreLanes(w.deps())).lines)).toEqual([
+    "REOPENED lane-3 blocked, so not woken",
+    "WOKEN lane-1",
+    "WOKEN lane-2",
+  ]);
+});
+
+test("a lane closed while its agent starts leaves no agent behind", async () => {
+  await w.register(lane(1));
+  const d = w.deps();
+  const run: Runner = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    if (argv[2] === "send") await d.registry.write(lane(1, { status: "closed" }));
+    return answer;
+  };
+  expect((await restoreLanes({ ...d, run })).lines).toEqual(["FAILED lane-1 was closed meanwhile"]);
+  expect(w.world.terminals["t1"]).toBeUndefined();
+});
+
+test("a report cut off by the crash does not keep its lane asleep", async () => {
+  await w.register(lane(1));
+  new Reports(w.state.dir).report("lane-1", "milestone", "half way", 0);
+  appendFileSync(new Reports(w.state.dir).path("lane-1"), '{"type":"report","key":"lane-1","ki');
+  expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t1"]);
 });

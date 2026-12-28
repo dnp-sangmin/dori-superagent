@@ -221,8 +221,15 @@ test("where new lanes open in an omo host, a terminal lane is reopened on its ow
 
 test("a machine that stays busy delays the next lanes but never keeps them down", async () => {
   await w.register(lane(1));
-  const r = await restoreLanes(w.deps({ cpuPressure: () => "some avg10=99.00 avg60=80.00 avg300=50.00 total=1" }));
-  expect(r.exitCode).toBe(0);
+  let looks = 0;
+  const cpuPressure = () => {
+    looks++;
+    expect(w.starts()).toEqual([]);
+    return "some avg10=99.00 avg60=80.00 avg300=50.00 total=1";
+  };
+  const r = await restoreLanes(w.deps({ cpuPressure }));
+  expect(looks).toBeGreaterThan(10);
+  expect(r.lines).toEqual(["WOKEN lane-1 hc:t1"]);
 });
 
 test("a dry run names what it would open and changes nothing", async () => {

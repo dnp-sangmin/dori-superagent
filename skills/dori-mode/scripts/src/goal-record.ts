@@ -103,6 +103,20 @@ export const goalStatus = (sessionsDir: string, cwd: string, id: string): string
   }
 };
 
+/** Whether the lead (a message that starts with `[LEAD]` or `[...-lead]`) spoke to the session after `since`. */
+export const leadSpokeSince = (sessionsDir: string, cwd: string, id: string, since: number): boolean => {
+  const dir = sessionDirFor(sessionsDir, cwd);
+  const file = sessionsIn(dir).find((s) => s.id === id);
+  if (!file) return false;
+  return readPart(join(dir, file.name), TAIL_BYTES, "tail")
+    .split("\n")
+    .some((line) => {
+      if (!line.includes("lead]") && !line.includes("LEAD]")) return false;
+      const at = Date.parse(/"timestamp":"([^"]+)"/.exec(line)?.[1] ?? "");
+      return at > since && /^\s*\[(?:[\w-]+-)?lead\]/i.test(firstUserText(line));
+    });
+};
+
 /** Whether the end of a session's file holds `text`. */
 export const sessionHolds = (sessionsDir: string, cwd: string, id: string, text: string): boolean => {
   const dir = sessionDirFor(sessionsDir, cwd);

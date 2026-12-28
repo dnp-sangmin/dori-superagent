@@ -132,7 +132,7 @@ The record is `<stateDir>/worklog.jsonl`, one append per change, so the lead and
 For after a reboot, or after the terminal runtime itself went down: every terminal is gone while the registry still names the lanes in them. It waits up to a minute for the runtime to answer, then takes each open lane:
 - `LIVE`: the lane's own agent is in its terminal; nothing is done.
 - `WOKEN <key> <session ref>`: reopened with `agentCommand` (without `{prompt}`) plus `--session <id>` where new lanes open (`laneRuntime`, else the default runtime), written to the registry before the agent starts, then sent one text that says its running work ended. A goal omo left `paused` or `blocked` is resumed first.
-- `REOPENED ... paused, so not woken`: a paused lane gets its session back and no text; `dori resume` stays the only end of a pause. The same for a lane whose last report is a blocker, a question, a halt or done: it waits for the lead, who is told its name.
+- `REOPENED ... paused, so not woken`: a paused lane gets its session back and no text; `dori resume` stays the only end of a pause. The same for a lane whose last report is a blocker, a question, a halt or done, unless it was answered since: by an objection to its done claim, or by a message in its session that starts with `[LEAD]` or `[...-lead]`. It waits for the lead, who is told its name.
 - `SKIPPED`: `done-claimed`, `verified-done`, or an `omo-host` lane, whose host keeps its sessions.
 - `BARE`, `ELSEWHERE`, `NOT_SHOWN`, `NOT_CONFIRMED`, `GOAL`, `MISMATCH`, `UNREADABLE`, `NO_SESSION`, `NOT_UP`, `NOT_WOKEN`, `FAILED`: named and left alone, and the command exits 1. Doubt never opens a session twice.
 

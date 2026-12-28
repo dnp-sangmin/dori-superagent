@@ -91,10 +91,10 @@ export const restoreWorld = () => {
   };
   const wakes = () => hcSent(world).filter((text) => text.startsWith("[LEAD]"));
   const starts = () => hcSent(world).filter((text) => text.startsWith("omo "));
-  const sessionFile = (n: number, text: string) => {
+  const sessionFile = (n: number, text: string, timestamp = "2026-01-01T11:30:01.000Z") => {
     const dir = sessionDirFor(join(state.dir, "sessions"), "/repo");
     mkdirSync(dir, { recursive: true });
-    const line = JSON.stringify({ type: "message", message: { role: "user", content: text } });
+    const line = JSON.stringify({ type: "message", timestamp, message: { role: "user", content: text } });
     writeFileSync(join(dir, `2026-01-01T11-30-00-000Z_${sid(n)}.jsonl`), `${line}\n`);
   };
   return { state, world, hands, deps, register, wakes, starts, sessionFile, goalFile };

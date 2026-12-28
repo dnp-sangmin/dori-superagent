@@ -14,10 +14,9 @@ import { quoteForPane } from "./launch-footer.ts";
 import { resumeGoal } from "./pause.ts";
 import { type Lane, sessionFields, statusOf } from "./registry.ts";
 import { clearOld, dropEmpty } from "./restore-clear.ts";
-import { type Found, planRestore, runningAs } from "./restore-plan.ts";
+import { type Found, planRestore, runningAs, waitingFor } from "./restore-plan.ts";
 import { tellLead } from "./restore-lead.ts";
 import { busy, Journal } from "./restore-state.ts";
-import { Reports } from "./reports.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { procTable } from "./session-id.ts";
 import { sendVerified, statusLookup } from "./sessions.ts";
@@ -181,9 +180,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
       journal.set(lane.key, { ...step, woken: iso(clock) });
       lines.push(`WOKEN ${lane.key} ${at}${how}`);
     };
-    // A lane that waits for its owner or the lead, or stopped at a ceiling, gets its session back and no word to go on.
-    const said = new Reports(config.stateDir).read(lane.key)?.state;
-    const waits = statusOf(lane) === "paused" ? "paused" : said === "running" || said === "stalled" ? undefined : said;
+    const waits = statusOf(lane) === "paused" ? "paused" : waitingFor(deps, lane, session);
     if (waits) {
       journal.set(lane.key, { ...step, woken: waits });
       lines.push(`REOPENED ${lane.key} ${at} ${waits}, so not woken`);
@@ -218,8 +215,12 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
   const bringBack = async (found: Found, start: (found: Found) => Promise<Found>): Promise<void> => {
     try {
       const up = await start(found);
-      if (await isUp(up)) await wake(up);
-      else
+      if (await isUp(up)) {
+        const now = await registry.read(up.lane.key);
+        // Closed while its agent was starting: a close that had read the old record never saw this terminal.
+        if (now && statusOf(now) === "closed") await rts.for(up.ref).close(up.ref, "container");
+        await wake(up);
+      } else
         fail(
           `NOT_UP ${up.lane.key} ${formatRef(up.ref)} shows no agent after ${config.startupWaitSeconds} s; ${await dropEmpty(rts, up.ref)}`,
         );
