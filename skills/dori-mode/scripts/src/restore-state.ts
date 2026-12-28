@@ -41,8 +41,10 @@ export const leadNews = (
 ): { readonly back: number; readonly trouble: number; readonly text: string } => {
   const trouble = lines.filter((l) => !/^(LIVE|SKIPPED|WOKEN|REOPENED) /.test(l));
   const back = lines.filter((l) => /^(WOKEN|REOPENED) /.test(l)).length;
+  const asleep = lines.filter((l) => l.startsWith("REOPENED ")).map((l) => l.split(" ")[1]);
+  const waits = asleep.length ? ` Not woken, because paused or waiting: ${asleep.join(", ")}.` : "";
   const names = trouble.length ? `: ${trouble.map((l) => l.split(" ", 2).join(" ")).join(", ")}` : "";
-  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}. Run dori boot before you go on.`;
+  const text = `[DORI] (restore) ${back} lanes are back in their own sessions, ${trouble.length} need a look${names}.${waits} Run dori boot before you go on.`;
   return { back, trouble: trouble.length, text };
 };
 

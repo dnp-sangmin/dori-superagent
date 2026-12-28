@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { restoreLanes } from "../src/restore.ts";
-import { done, herdr, inPane, restoreWorld, type RestoreWorld, sessionPath } from "./restore-world.ts";
+import { done, herdr, inPane, restoreWorld, type RestoreWorld, sessionPath, plain, sid } from "./restore-world.ts";
 
 // herdr keeps its pane ids over a restart and reopens the agents itself, as a bare `omo --session <file>`.
 let w: RestoreWorld;
@@ -17,14 +17,12 @@ test("an omo that herdr brought back without the lane's flags is closed before t
   const first = await restoreLanes(d);
   const second = await restoreLanes(d);
 
-  expect({ ...first, lines: first.lines.sort() }).toEqual({
-    exitCode: 0,
-    lines: ["WOKEN lane-1 herdr:w1:p51", "WOKEN lane-2 herdr:w1:p52"],
-  });
-  expect(second.lines).toEqual(["LIVE lane-1 herdr:w1:p51", "LIVE lane-2 herdr:w1:p52"]);
+  expect([first.exitCode, ...plain(first.lines)]).toEqual([0, "WOKEN lane-1", "WOKEN lane-2"]);
+  expect(plain(second.lines)).toEqual(["LIVE lane-1", "LIVE lane-2"]);
   expect(done(w, "close").sort()).toEqual(["w1:p1", "w1:p2"]);
-  const order = w.world.calls.filter((c) => c[2] === "close" || c[2] === "run").map((c) => `${c[2]} ${c[3]}`);
-  expect(order.indexOf("close w1:p1")).toBeLessThan(order.indexOf("run w1:p51"));
+  const at = (verb: string, part: string) =>
+    w.world.calls.findIndex((c) => c[2] === verb && c.slice(3).join(" ").includes(part));
+  expect(at("close", "w1:p1")).toBeLessThan(at("run", sid(1)));
 });
 
 test("a lane that runs with its flags is left alone, though its session was opened by a path", async () => {
@@ -78,10 +76,7 @@ test("an agent herdr only remembers after its restart is not a live lane, and a 
 
   const r = await restoreLanes({ ...d, run });
 
-  expect({ ...r, lines: r.lines.sort() }).toEqual({
-    exitCode: 0,
-    lines: ["WOKEN lane-1 herdr:w1:p51", "WOKEN lane-2 herdr:w1:p52"],
-  });
+  expect([r.exitCode, ...plain(r.lines)]).toEqual([0, "WOKEN lane-1", "WOKEN lane-2"]);
 });
 
 test("a bare omo that starts a turn after the plan was made is not closed", async () => {

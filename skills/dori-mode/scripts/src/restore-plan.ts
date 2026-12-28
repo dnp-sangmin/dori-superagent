@@ -138,6 +138,9 @@ export const planRestore = async (
         fail(`NOT_SHOWN ${lane.key} runs as pid ${hit.pid} in ${formatRef(old)}, which shows no agent; left alone`);
       continue;
     }
+    // Opened by a run that was cut off right after: its shell may be about to start omo, so look again for a while.
+    const step = journal.of(lane.key, old);
+    if (step && !step.woken && (await rts.for(old).probe(old)).status !== "gone") unsettled = true;
     const elsewhere = table.find((p) => names(p.cmd, lane, session));
     if (elsewhere)
       fail(`ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, not in ${formatRef(old)}; left alone`);

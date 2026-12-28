@@ -16,7 +16,9 @@ import { type Lane, sessionFields, statusOf } from "./registry.ts";
 import { clearOld } from "./restore-clear.ts";
 import { type Found, planRestore } from "./restore-plan.ts";
 import { busy, Journal, leadNews } from "./restore-state.ts";
+import { Reports } from "./reports.ts";
 import { iso, runtimesOf } from "./run.ts";
+import { procTable } from "./session-id.ts";
 import { sendVerified, statusLookup } from "./sessions.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
 
@@ -64,6 +66,9 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     return old ? rts.for(old) : rts.default;
   };
 
+  if (rts.failure) return { exitCode: 1, lines: [`RESTORE no terminal runtime: ${rts.failure.message}`] };
+  // An empty table would read as "nothing runs", and every session as free to open.
+  if ((await procTable(deps.run)).length === 0) return { exitCode: 1, lines: ["RESTORE ps lists no process"] };
   // After a boot this can run before the terminal runtime does; nothing below means anything until it answers.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -113,21 +118,24 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     };
     const spec = { name: lane.key, role: "lane", container: "tab", cwd: cwdOf(lane), env, model } as const;
     const ref = await runtime.create(config.laneWorkspace ? { ...spec, group: config.laneWorkspace } : spec);
+    // Making the terminal and closing the old one take a while; what was done to the lane meanwhile counts.
+    let latest: Lane;
     try {
       await clearOld(deps, rts, found);
+      latest = await current(found);
     } catch (e) {
       await runtime.close(ref, "container");
       throw e;
     }
     // Written down before the agent starts: a run cut off here finds the lane in its new session, not a second one.
-    const { tab: _tab, ...kept } = lane;
+    const { tab: _tab, ...kept } = latest;
     const moved: Lane = {
       ...kept,
       ...sessionFields(ref),
       session,
       history: [
-        ...(lane.history ?? []),
-        { at: iso(clock), status: statusOf(lane), note: `reopened in ${formatRef(ref)}` },
+        ...(latest.history ?? []),
+        { at: iso(clock), status: statusOf(latest), note: `reopened in ${formatRef(ref)}` },
       ],
     };
     await registry.write(moved);
@@ -145,7 +153,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     return { lane: moved, ref, session };
   };
   const isUp = async ({ ref }: Found): Promise<boolean> => {
-    const tries = Math.ceil((config.startupWaitSeconds * 1_000) / POLL_MS);
+    const tries = Math.max(1, Math.ceil((config.startupWaitSeconds * 1_000) / POLL_MS));
     for (let i = 0; i < tries; i++) {
       const { status } = await statusLookup(rts, ref);
       if (status === "idle" || status === "working" || status === "done") return true;
@@ -164,9 +172,12 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
       journal.set(lane.key, { ...step, woken: iso(clock) });
       lines.push(`WOKEN ${lane.key} ${at}${how}`);
     };
-    if (statusOf(lane) === "paused") {
-      journal.set(lane.key, { ...step, woken: "paused" });
-      lines.push(`REOPENED ${lane.key} ${at} paused, so not woken`);
+    // A lane that waits for its owner or the lead, or stopped at a ceiling, gets its session back and no word to go on.
+    const said = new Reports(config.stateDir).read(lane.key)?.state;
+    const waits = statusOf(lane) === "paused" ? "paused" : said === "running" || said === "stalled" ? undefined : said;
+    if (waits) {
+      journal.set(lane.key, { ...step, woken: waits });
+      lines.push(`REOPENED ${lane.key} ${at} ${waits}, so not woken`);
       return;
     }
     // Sent before without a receipt: the session itself says whether it arrived, and a working agent may still hold it.
@@ -178,7 +189,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     // Nothing but this command reopens a goal that was paused or blocked when the machine went down.
     const goal = goalStatus(config.sessionsDir, cwdOf(lane), session);
     if ((goal === "paused" || goal === "blocked") && !(await resumeGoal(deps, ref)))
-      fail(`GOAL ${lane.key} is ${goal} and did not resume; run dori resume ${lane.key}`);
+      return fail(`GOAL ${lane.key} is ${goal} and did not resume; not woken, the next dori restore tries again`);
     journal.set(lane.key, { ...step, waking: iso(clock) });
     const text = `[LEAD] (${step.mark}) This machine or your terminal went down, and your session was reopened in ${ref.id}. Whatever you had running has ended: look at your monitors and background jobs, start again the ones you still need, then go on from your last step. Files in the temp folder may be gone.`;
     const sent = await sendVerified(rts, clock, ref, text);
@@ -200,6 +211,11 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     if (!config.leadPane || (back === 0 && trouble === 0)) return;
     if (back === 0 && journal.told === text) return;
     const lead: SessionRef = { runtime: rts.lead.kind, id: config.leadPane };
+    // hc gives old ids out again: the lead's may be a lane's by now.
+    const taken = (await registry.scan()).lanes.find(
+      (l) => statusOf(l) !== "closed" && l.sessionRef && formatRef(l.sessionRef) === formatRef(lead),
+    );
+    if (taken) return void lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} is lane ${taken.key} now`);
     if ((await sendVerified(rts, clock, lead, text)) !== "failed") journal.told = text;
     else lines.push(`LEAD_NOT_TOLD ${formatRef(lead)} runs no agent`);
   };
