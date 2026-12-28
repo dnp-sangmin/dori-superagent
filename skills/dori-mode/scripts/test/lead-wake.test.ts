@@ -53,6 +53,15 @@ describe("dori lead-wake", () => {
     expect(new LeadWake(state.dir).look()).toEqual(["LANE_DONE x", "LANE_DONE x"]);
   });
 
+  test("a DM that stayed unread through a long absence is said once, and again at a later poll", () => {
+    const unread = 'INBOUND unread D1 - - - "0 mention(s), unread"';
+    write("inbound", ...Array.from({ length: 200 }, () => unread), "LANE_DONE x");
+    const wake = new LeadWake(state.dir);
+    expect(wake.look()).toEqual([unread, "LANE_DONE x"]);
+    write("inbound", unread);
+    expect(wake.look()).toEqual([unread]);
+  });
+
   test("a long backlog comes in pieces with nothing missing, and a file that was cut is read from its start", () => {
     const all = Array.from({ length: 500 }, (_, i) => dm(`4.${1000 + i}`, "가".repeat(60)));
     write("inbound", ...all);

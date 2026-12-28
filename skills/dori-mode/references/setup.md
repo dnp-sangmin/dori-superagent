@@ -73,7 +73,13 @@ Then edit `~/.dori/config.json`: at least `runtime` (`"herdr"` or `"hc"`), `lead
 
 ## 5. Monitors
 
-Arm these as persistent monitors in your own session:
+On a machine that stays on, run the watchers as services. They then outlive your session: what arrives while you are down or restarting is written, and you get it when you are back.
+
+1. Put the token in a file of your own: `~/.dori/slack-token`, `chmod 600`.
+2. Add the rows of `references/watchers.example.json` that you need to `~/.dori/services.json`, with your `stateDir` in the paths, and run `dori service install` (see `scripts.md`).
+3. Arm one persistent monitor, `dori lead-wake`, with the filter `^(INBOUND |LANE_|DEAD_PANE|UNRECOGNISED_PANE|HOST_GUARD|NUDGED|POSTED|NO-REPORT|PENDING-REPORT|STALE-REPORT|STALLED|JOURNAL-ERROR|WORKING-WHILE-PAUSED|LEAD_WAKE_REPLACED)`.
+
+Otherwise arm each as a persistent monitor in your own session. Never both: two of the same watcher act twice.
 
 | Monitor | Command | Filter |
 |---|---|---|

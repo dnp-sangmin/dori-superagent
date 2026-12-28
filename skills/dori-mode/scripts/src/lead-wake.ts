@@ -94,6 +94,8 @@ export class LeadWake {
         const message = messageOf(line);
         if (message !== undefined && known.has(message)) continue;
         if (message !== undefined) known.add(message);
+        // The inbound says that a DM is unread at every poll until it is read. Once in a look is enough.
+        if (message === undefined && waiting(line) && found.includes(line)) continue;
         found.push(line);
       }
     }

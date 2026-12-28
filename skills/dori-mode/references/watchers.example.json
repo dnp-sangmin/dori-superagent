@@ -1,0 +1,64 @@
+[
+  {
+    "name": "dori.inbound",
+    "run": ["~/.bun/bin/dori", "inbound", "slack", "--loop", "1", "--rest-to", "~/.dori/state/wake/slack-rest.log"],
+    "when": "always",
+    "out": "~/.dori/state/wake/inbound.log",
+    "err": "~/.dori/state/wake/inbound.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token"
+    }
+  },
+  {
+    "name": "dori.presence",
+    "run": ["~/.bun/bin/dori", "presence", "slack"],
+    "when": "always",
+    "out": "~/.dori/state/wake/presence.log",
+    "err": "~/.dori/state/wake/presence.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+      "DORI_SLACK_TOKEN_FILE": "~/.dori/slack-token"
+    }
+  },
+  {
+    "name": "dori.watch",
+    "run": ["~/.bun/bin/dori", "watch"],
+    "when": "always",
+    "out": "~/.dori/state/wake/watch.log",
+    "err": "~/.dori/state/wake/watch.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
+  },
+  {
+    "name": "dori.dead-panes",
+    "run": ["~/.bun/bin/dori", "dead-panes", "--loop", "3"],
+    "when": "always",
+    "out": "~/.dori/state/wake/dead-panes.log",
+    "err": "~/.dori/state/wake/dead-panes.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
+  },
+  {
+    "name": "dori.guard",
+    "run": ["~/.bun/bin/dori", "guard", "--loop", "1"],
+    "when": "always",
+    "out": "~/.dori/state/wake/guard.log",
+    "err": "~/.dori/state/wake/guard.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
+  },
+  {
+    "name": "dori.freshness",
+    "run": ["~/.bun/bin/dori", "freshness", "--loop", "5"],
+    "when": "always",
+    "out": "~/.dori/state/wake/freshness.log",
+    "err": "~/.dori/state/wake/freshness.log",
+    "env": {
+      "PATH": "~/.bun/bin:~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
+  }
+]

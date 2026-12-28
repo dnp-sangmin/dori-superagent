@@ -123,3 +123,10 @@ test("the command renders the table beside its config, for this user only, and n
     state.done();
   }
 });
+
+test("the shipped tables are accepted, each alone and both together", () => {
+  const read = (name: string): object[] =>
+    JSON.parse(readFileSync(join(import.meta.dir, `../../references/${name}.example.json`), "utf8"));
+  const [services, watchers] = [read("services"), read("watchers")];
+  expect(parseServices([...services, ...watchers])).toHaveLength(services.length + watchers.length);
+});
