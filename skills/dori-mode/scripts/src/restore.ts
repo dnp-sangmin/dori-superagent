@@ -8,14 +8,16 @@ import { join } from "node:path";
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { goalStatus, sessionHolds } from "./goal-record.ts";
+import { giveUpIds } from "./hc-labels.ts";
 import { LockHeldError, underLock } from "./heavy-lock.ts";
 import { resumeGoal } from "./pause.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { dropEmpty } from "./restore-clear.ts";
 import { current, type Opening, openLane } from "./restore-open.ts";
-import { type Found, type Placed, planRestore, processes, waitingFor } from "./restore-plan.ts";
+import { type Found, type Placed, planRestore, processes } from "./restore-plan.ts";
 import { tellLead } from "./restore-lead.ts";
 import { busy, Journal } from "./restore-state.ts";
+import { waitingFor, wakeText } from "./restore-wake.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { sendVerified, statusLookup } from "./sessions.ts";
 
@@ -139,8 +141,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
     if ((goal === "paused" || goal === "blocked") && !(await resumeGoal(deps, ref)))
       return fail(`GOAL ${lane.key} is ${goal} and did not resume; not woken, the next dori restore tries again`);
     journal.set(lane.key, { ...step, waking: iso(clock) });
-    const text = `[LEAD] (${step.mark}) This machine or your terminal went down, and your session was reopened in ${ref.id}. Whatever you had running has ended: look at your monitors and background jobs, start again the ones you still need, then go on from your last step. Files in the temp folder may be gone.`;
-    const sent = await sendVerified(rts, clock, ref, text);
+    const sent = await sendVerified(rts, clock, ref, wakeText(deps, lane, session, step.mark, ref.id));
     if (sent === "failed") {
       journal.set(lane.key, step);
       return fail(`NOT_WOKEN ${lane.key} ${at} refused the text; run dori restore again`);
@@ -181,6 +182,7 @@ const restoreHeld = async (deps: RestoreDeps, dryRun: boolean): Promise<Restored
       plan.toOpen.slice(i, i + BATCH).map((found) => bringBack(found, (one) => openLane(opening, one))),
     );
   }
+  await giveUpIds(deps);
   await tellLead(deps, rts, journal, lines);
   return { exitCode: failed ? 1 : 0, lines };
 };

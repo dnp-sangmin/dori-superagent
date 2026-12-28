@@ -109,7 +109,7 @@ const AFTER = [
   "201   200 tail -n 0 -F /tmp/build.log",
   "202   200 grep --line-buffered FAIL",
 ].join("\n");
-const tableReads = () => world.calls.filter((c) => c[0] === "ps" && c[1] === "-A");
+const tableReads = () => world.calls.filter((c) => c[0] === "ps" && c[1] === "-U");
 
 test("a root pid that is not this session's process on this host signals nothing and says so", async () => {
   // The runtime's pid names a process on another host; here the same pid is some unrelated program.

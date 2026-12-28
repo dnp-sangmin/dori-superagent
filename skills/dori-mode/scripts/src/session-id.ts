@@ -17,7 +17,8 @@ const ENV_ID = /(?:^|\s)PI_SESSION_ID=([0-9a-f-]{36})(?:\s|$)/;
 const SESSION_FILE = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z_([0-9a-f-]{36})\.jsonl$/;
 const START_WINDOW_MS = 180_000;
 
-export const PS_ARGV = ["ps", "-A", "-o", "pid=,ppid=,command="] as const;
+/** This user's processes: another user's agent can carry the same lane key, and is never ours to read or to end. */
+export const PS_ARGV = ["ps", "-U", String(process.getuid?.() ?? 0), "-o", "pid=,ppid=,command="] as const;
 
 export const parseProcs = (out: string): Proc[] =>
   out.split("\n").flatMap((line) => {

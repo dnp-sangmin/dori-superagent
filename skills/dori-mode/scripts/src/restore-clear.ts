@@ -2,12 +2,9 @@ import { formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { hcLabels } from "./hc-labels.ts";
 import { statusOf } from "./registry.ts";
-import { CLOSABLE, installed, isBare, type Placed, processes } from "./restore-plan.ts";
+import { CLOSABLE, installed, isBare, type Placed, processes, runningAs } from "./restore-plan.ts";
 import type { ChosenRuntimes } from "./run.ts";
 import { resolveSession } from "./session-id.ts";
-
-const POLL_MS = 2_000;
-const EXIT_TRIES = 15;
 
 /**
  * herdr keeps pane ids over a restart and brings the agents back one after another. So the lane's old pane is closed
@@ -15,7 +12,7 @@ const EXIT_TRIES = 15;
  * again, so there an old id proves nothing and is not touched.
  */
 export const clearOld = async (
-  { run, clock, config, registry }: FlowDeps,
+  { run, config, registry }: FlowDeps,
   rts: ChosenRuntimes,
   { lane, ref: old, session }: Placed,
 ): Promise<void> => {
@@ -52,16 +49,12 @@ export const clearOld = async (
   }
   if (bare && !CLOSABLE.has(seen.status))
     throw new Error(`BARE in ${formatRef(old)} and ${seen.status} by now; left alone`);
+  const second = bare ? runningAs(table, lane, session, hit.pid) : undefined;
+  if (second) throw new Error(`ELSEWHERE by now, as pid ${second.pid}; the omo in ${formatRef(old)} is left alone`);
   // A foreground that could not be read counts as a shell in front elsewhere; it is no leave to close a pane.
   if (!bare && !(seen.shellInFront && seen.foreground !== undefined))
     throw new Error(`something else runs in ${formatRef(old)}; look at it by hand`);
   await rts.for(old).close(old);
-  if (!bare) return;
-  for (let i = 0; i < EXIT_TRIES; i++) {
-    if (!(await processes(run)).some((p) => p.pid === hit.pid)) return;
-    await clock.sleep(POLL_MS);
-  }
-  throw new Error(`pid ${hit.pid} still holds the session after its pane was closed`);
 };
 
 /** Closes a terminal this run made whose agent did not stay up; one with anything but a shell in front is left to be looked at. */

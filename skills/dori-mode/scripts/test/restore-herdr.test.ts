@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { restoreLanes } from "../src/restore.ts";
+import { PS_ARGV } from "../src/session-id.ts";
 import { done, herdr, inPane, restoreWorld, type RestoreWorld, sessionPath, plain, sid } from "./restore-world.ts";
 
 // herdr keeps its pane ids over a restart and reopens the agents itself, as a bare `omo --session <file>`.
@@ -100,4 +101,37 @@ test("a bare omo that herdr calls working only for its live monitors is opened a
   const idle = `all done\n${rule}\n❯\n${rule}\n~/work\n`;
   const r = await restoreLanes(herdr(w, [{ id: "w1:p1", cmd, status: "working", screen: idle }]));
   expect(r).toEqual({ exitCode: 0, lines: ["WOKEN lane-1 herdr:w1:p51"] });
+});
+
+test("a bare omo is not closed while another process holds the lane's session too", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const d = herdr(w, [{ id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}` }]);
+  const run: typeof d.run = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    return argv[0] === "ps" ? { ...answer, out: `${answer.out}\n77 1 omo --session ${sid(1)}` } : answer;
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r).toEqual({
+    exitCode: 1,
+    lines: ["ELSEWHERE lane-1 runs as pid 77 too; the omo in herdr:w1:p1 is left alone"],
+  });
+  expect(done(w, "close")).toEqual([]);
+});
+
+test("a closed omo that takes a while to end, with a child of the same name, is waited for", async () => {
+  await w.register(inPane(1, "w1:p1"));
+  const d = herdr(w, [{ id: "w1:p1", cmd: `/x/omo --session ${sessionPath(1)}` }]);
+  let left = 3;
+  const run: typeof d.run = async (argv, opts) => {
+    const answer = await d.run(argv, opts);
+    const closing = done(w, "close").length > 0 && left-- > 0;
+    return argv[0] === "ps" && closing
+      ? { ...answer, out: `${answer.out}\n1502 1 /x/omo --session ${sessionPath(1)}` }
+      : answer;
+  };
+  expect((await restoreLanes({ ...d, run })).lines).toEqual(["WOKEN lane-1 herdr:w1:p51"]);
+});
+
+test("the process table holds this user's processes only", () => {
+  expect([...PS_ARGV].slice(0, 3)).toEqual(["ps", "-U", String(process.getuid?.())]);
 });

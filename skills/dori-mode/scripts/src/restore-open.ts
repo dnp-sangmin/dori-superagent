@@ -21,18 +21,19 @@ export type Opening = {
   readonly homeOf: (old?: SessionRef) => SessionRuntime;
 };
 
+const POLL_MS = 2_000;
+const EXIT_TRIES = 15;
+
 /**
- * hc gives old ids out again after a restart. A lane that is done keeps no claim on the terminal that now has its id: its
- * close would end the lane living there, and a claim made from there would be taken for its own.
+ * Waits until no process holds the lane's session. An omo whose pane was just closed takes a moment to end, and can be
+ * more than one process; what is still there after half a minute is a session someone else has open.
  */
-const takeId = async ({ registry, clock }: RestoreDeps, key: string, ref: SessionRef): Promise<void> => {
-  for (const lane of (await registry.scan()).lanes) {
-    const status = statusOf(lane);
-    if (lane.key === key || (status !== "done-claimed" && status !== "verified-done")) continue;
-    if (!lane.sessionRef || formatRef(lane.sessionRef) !== formatRef(ref)) continue;
-    const { sessionRef: _ref, pane: _pane, tab: _tab, ...kept } = lane;
-    const note = `its terminal ${formatRef(ref)} is gone; lane ${key} has that id now`;
-    await registry.write({ ...kept, history: [...(lane.history ?? []), { at: iso(clock), status, note }] });
+const untilFree = async ({ run, clock }: RestoreDeps, lane: Lane, session: string): Promise<void> => {
+  for (let i = 0; ; i++) {
+    const other = runningAs(await processes(run), lane, session);
+    if (!other) return;
+    if (i >= EXIT_TRIES) throw new Error(`ELSEWHERE by now, as pid ${other.pid}; left alone`);
+    await clock.sleep(POLL_MS);
   }
 };
 
@@ -88,8 +89,7 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
     // hc may have given the new terminal the very id the lane had before the restart: then there is no old one.
     if (found.ref && at(ref) !== at(found.ref)) await clearOld(deps, rts, { ...found, ref: found.ref });
     // Minutes may lie between the plan and this batch, and a person may have opened the session by hand.
-    const other = runningAs(await processes(deps.run), lane, session);
-    if (other) throw new Error(`ELSEWHERE by now, as pid ${other.pid}; left alone`);
+    await untilFree(deps, lane, session);
     latest = await current(registry, found);
   } catch (e) {
     await runtime.close(ref, "container");
@@ -107,7 +107,6 @@ export const openLane = async ({ deps, rts, journal, boot, homeOf }: Opening, fo
     ],
   };
   await registry.write(moved);
-  await takeId(deps, lane.key, ref);
   const argv = [...commandFor(config.agentCommand, lane.model), "--session", session];
   try {
     await runtime.start(ref, argv.map(quoteForPane).join(" "));

@@ -1,13 +1,12 @@
 /** What dori restore has to do, read from the registry, the terminals and the process table. It changes nothing. */
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { laneSession, leadSpokeSince, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
+import { laneSession, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
 import { otherHolder } from "./hc-labels.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
-import { Reports } from "./reports.ts";
 import type { Journal } from "./restore-state.ts";
 import type { ChosenRuntimes } from "./run.ts";
-import { AGENT, type Proc, procTable, resolveSession, type SessionHit } from "./session-id.ts";
+import { AGENT, descendants, type Proc, procTable, resolveSession, type SessionHit } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
 
 /** Every process of the machine. An empty answer is a failed one: it would read as "nothing runs", and every session as free. */
@@ -17,9 +16,16 @@ export const processes = async (run: FlowDeps["run"]): Promise<Proc[]> => {
   return table;
 };
 
-/** The process that is this lane's agent, or holds its session, wherever it runs. */
-export const runningAs = (table: readonly Proc[], lane: Lane, session: string | undefined): Proc | undefined =>
-  table.find((p) => names(p.cmd, lane, session));
+/** The process that is this lane's agent, or holds its session, wherever it runs; `except` leaves out one agent and its children. */
+export const runningAs = (
+  table: readonly Proc[],
+  lane: Lane,
+  session: string | undefined,
+  except?: number,
+): Proc | undefined => {
+  const own = except === undefined ? [] : [except, ...descendants(table, except).map((p) => p.pid)];
+  return table.find((p) => !own.includes(p.pid) && names(p.cmd, lane, session));
+};
 
 /** False when a runtime is not on this machine at all: then none of its lanes can still run in it. */
 export const installed = async (deps: Pick<FlowDeps, "run">, ref: SessionRef): Promise<boolean> =>
@@ -55,24 +61,6 @@ export type Plan = {
   readonly failed: boolean;
   /** A terminal names an agent that has no process, and what is in front there cannot be read yet: worth another look. */
   readonly unsettled: boolean;
-};
-
-/**
- * What a lane waits for by its own last report (`blocked`, `halted`, `done`), when nobody has answered it since: such a
- * lane gets its session back and no word to go on. An objection to its done claim, or a word of the lead, is an answer.
- */
-export const waitingFor = ({ config }: FlowDeps, lane: Lane, session: string): string | undefined => {
-  let progress: ReturnType<Reports["read"]>;
-  try {
-    progress = new Reports(config.stateDir).read(lane.key);
-  } catch {
-    return undefined; // a line torn by the crash; freshness names it, and a lane is not left asleep for it
-  }
-  if (!progress || progress.state === "running" || progress.state === "stalled") return undefined;
-  const at = Date.parse(progress.lastEvent.at);
-  const objected = Date.parse(lane.objection?.at ?? "") > at;
-  const answered = leadSpokeSince(config.sessionsDir, lane.cwd ?? config.defaultCwd, session, at);
-  return objected || answered ? undefined : progress.state;
 };
 
 export const planRestore = async (
@@ -122,7 +110,7 @@ export const planRestore = async (
   /** Looks at the terminal the registry names. True when the lane is settled there, whichever way; false to open it. */
   const settledIn = async (old: SessionRef, lane: Lane, session: string | undefined): Promise<boolean> => {
     // The roles are opened before the lanes, so one of them may have this lane's old id.
-    const reused = (await otherHolder(deps.run, old, lane.key)) !== undefined;
+    const reused = (await otherHolder(deps, old, lane.key)) !== undefined;
     const { status: agent, error } = reused ? {} : await statusLookup(rts, old);
     // No answer is no word that the lane is gone: herdr, once it is up, brings its agents back by itself.
     if (error && (await installed(deps, old))) {
@@ -132,6 +120,13 @@ export const planRestore = async (
     }
     const hit: SessionHit = reused ? { id: "", via: "none" } : await resolveIn(old, lane);
     if (session && hit.id === session && isBare(old, table, hit.pid)) {
+      // Closed for a session that another process holds as well, the lane would end with no agent of its own.
+      const second = runningAs(table, lane, session, hit.pid);
+      if (second) {
+        unsettled = true;
+        fail(`ELSEWHERE ${lane.key} runs as pid ${second.pid} too; the omo in ${formatRef(old)} is left alone`);
+        return true;
+      }
       // By the probe, which looks at the screen: herdr calls an omo with live monitors `working` between turns too.
       const doing = agent === undefined ? undefined : (await rts.for(old).probe(old)).status;
       if (!CLOSABLE.has(doing ?? "")) {
@@ -201,19 +196,17 @@ export const planRestore = async (
       return;
     }
     const session = sessionFor(lane);
-    if (!old && !session) {
-      lines.push(`SKIPPED ${lane.key} has no session`);
-      return;
-    }
     if (old && (await settledIn(old, lane, session))) return;
     // `dori launch` writes the lane down before its agent shows.
     if (deps.clock.now() - Date.parse(lane.openedAt) < LAUNCHING_MS) unsettled = true;
     const elsewhere = runningAs(table, lane, session);
-    if (elsewhere)
+    if (elsewhere) {
+      // Often the lane's old agent on its way out: a runtime that is stopped does not wait for all of them.
+      unsettled = true;
       fail(
         `ELSEWHERE ${lane.key} still runs as pid ${elsewhere.pid}, ${old ? `not in ${formatRef(old)}` : "in a terminal the registry does not name"}; left alone`,
       );
-    else if (!session)
+    } else if (!session)
       fail(
         `NO_SESSION ${lane.key} has no session of its own on record and none in its folder names it; reopen it by hand`,
       );

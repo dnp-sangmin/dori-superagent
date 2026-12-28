@@ -123,7 +123,7 @@ test("sync tells two lanes started in the same second in one folder apart by the
   const base = depsFor(world, fakeClock(T0), state.dir, { runtime: "hc" });
   const run: Runner = async (argv, opts) => {
     if (argv[0] !== "ps") return base.run(argv, opts);
-    if (argv[1] === "-A") return { code: 0, out: "11 1 omo --model m\n12 1 omo --model m", err: "" };
+    if (argv[1] === "-U") return { code: 0, out: "11 1 omo --model m\n12 1 omo --model m", err: "" };
     return { code: 0, out: argv.includes("lstart=") ? new Date(T0).toUTCString() : "", err: "" };
   };
   const deps = { ...base, run, rts: runtimesFor(base.config, {}, run) };

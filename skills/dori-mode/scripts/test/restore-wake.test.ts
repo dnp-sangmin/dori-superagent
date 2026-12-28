@@ -126,3 +126,14 @@ test("a report cut off by the crash does not keep its lane asleep", async () => 
   appendFileSync(new Reports(w.state.dir).path("lane-1"), '{"type":"report","key":"lane-1","ki');
   expect((await restoreLanes(w.deps())).lines).toEqual(["WOKEN lane-1 hc:t1"]);
 });
+
+test("a refused done claim whose reasons never arrived is told with the wake text, and only then", async () => {
+  const objection = { at: "2026-01-01T11:58:00.000Z", reasons: ["`bun test` is $(red)", "no PR"] };
+  await w.register(...[1, 2].map((n) => lane(n, { status: "not-done", objection })));
+  w.sessionFile(2, "[LEAD] not done: no PR; keep working, claim again when fixed", "2026-01-01T11:58:01.000Z");
+  await restoreLanes(w.deps());
+  const refused = w.wakes().filter((text) => text.includes("refused"));
+  expect(w.wakes()).toHaveLength(2);
+  expect(refused).toHaveLength(1);
+  expect(refused[0]).toEndWith("not done: 'bun test' is (red); no PR; keep working, claim again when fixed.");
+});

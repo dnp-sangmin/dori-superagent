@@ -124,3 +124,25 @@ test("dori restore --dry-run reads a home, changes nothing and says so by its ex
   const r = await realRun([...env, process.execPath, cli, "restore", "--dry-run"], { timeoutMs: 20_000 });
   expect(r).toMatchObject({ code: 0, out: `WOULD_OPEN lane-1 session=${sid(1)}\nRESTORE_OK` });
 });
+
+test("an open lane that cannot be brought back gives up an id that is another lane's now, and stays named", async () => {
+  const { session: _session, ...lost } = lane(2, { pane: "t1", sessionRef: { runtime: "hc", id: "t1" } });
+  await w.register(lane(1), lost);
+  const d = w.deps();
+  const first = await restoreLanes(d);
+  expect(first.exitCode).toBe(1);
+  expect(first.lines.some((line) => line.startsWith("NO_SESSION lane-2 "))).toBe(true);
+  expect((await d.registry.read("lane-2"))?.sessionRef).toBeUndefined();
+  const second = await restoreLanes(d);
+  expect([second.exitCode, second.lines.map((line) => line.split(" ", 2).join(" "))]).toEqual([
+    1,
+    ["LIVE lane-1", "NO_SESSION lane-2"],
+  ]);
+});
+
+test("an adopted terminal that still has the label of a closed lane is the adopter's to close", async () => {
+  w.world.terminals["t71"] = hcTerm({ labels: { "dori.role": "lane", "dori.lane": "lane-9" } });
+  await w.register(lane(1), lane(9, { status: "closed" }));
+  await closeLane(w.deps(), lane(1), "done");
+  expect(w.world.terminals["t71"]?.state).not.toBe("live");
+});
