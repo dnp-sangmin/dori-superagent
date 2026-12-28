@@ -93,7 +93,7 @@ hc has no workspaces, tabs or layout. Dori opens one terminal per session and la
 
 `dori up --resume` opens only the roles that are down, so one command serves the first start, every boot and a crashed role. It waits up to a minute for the runtime to answer, gives the lead and duty a recorded agent session (`omo --session-id`, kept in `up.json`) so they return in their own conversation, moves messages that waited for them, and tells the lead that its monitors are gone. A role that a plain `dori up`, `dori migrate` or `dori role` put somewhere else has no recorded id there and returns in a new conversation. When herdr's server comes back it reopens an agent by itself without the role's instructions or model; `up --resume` replaces it with the role, in that same session, or prints `BUSY` and leaves it while it works. Lanes are not reopened: the duty loop reports one whose session is gone as lost.
 
-Only one duty loop runs per home, whatever the runtime: it takes `duty/lock` under `DORI_HOME`, and a second `dori duty` is refused while it is held.
+Only one duty loop runs per home, whatever the runtime: it takes `duty/lock` under `DORI_HOME`, and a second `dori duty` is refused while it is held. The lock names the holder's pid and when that process started, so a lock left by a reboot or a container restart does not hold, even when another program has the pid now.
 
 ## Targets
 
