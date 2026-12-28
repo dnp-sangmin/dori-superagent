@@ -29,7 +29,7 @@ Needs: Bun 1.5.0+, herdr or hc, git, and the GitHub CLI (`gh`) for `merged`/`clo
 | `ignorePanes`, `leadPane` | none | sessions the sweeps skip, by id (`w1:p3` on herdr, `t7` on hc); `leadPane` is also where lanes report |
 | `defaultCwd` | home | where lanes start, and the repo whose worktrees they own |
 | `agentCommand`, `defaultModel`, `launchKeywords` | `omo --model {model} {prompt}` | `launch` |
-| `laneScope` | off | `launch`: Linux terminal lanes get a systemd slice, for example `{"memoryMaxGb": 8, "cpuWeight": 100}`. See `sessions.md` for limits and restarts. |
+| `laneScope` | off | `launch`: Linux terminal lanes get a persistent systemd slice limit, for example `{"memoryMaxGb": 8, "cpuWeight": 100}`. Use an executable in `agentCommand` (`env FOO=bar ...` for variables). Run `loginctl enable-linger` for unattended hosts. See `sessions.md` for restarts. |
 | `goalMarker` | `Pursuing goal` | `launch`: the agent's status text while a goal is active, for agents without omo's goal record; empty turns the goal check off, and a value that is not a string uses the default |
 | `startupWaitSeconds` | 180 | `launch`: how long after the start it waits for the agent's ready status and goal; raise it on a slow host. A value that is not a nonnegative number uses the default |
 | `sessionsDir` | `~/.omo/agent/sessions` | session-id lookup |

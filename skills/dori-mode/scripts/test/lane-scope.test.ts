@@ -73,7 +73,7 @@ test.if(process.platform === "linux")("close stops both a restarted worker and t
   const { base, world, input } = await setup();
   const { lane } = await launchLane(base, input);
   const slice = { unit: "dori-lanes-abc.slice", events: join(state.dir, "memory.events") };
-  let stopped = "";
+  const cleanup: string[][] = [];
   const signals: string[][] = [];
   const run: Runner = async (argv) => {
     if (argv[0] === "ps") {
@@ -89,14 +89,17 @@ test.if(process.platform === "linux")("close stops both a restarted worker and t
       signals.push([...argv]);
       return { code: 0, out: "", err: "" };
     }
-    if (argv[0] === "systemctl" && argv.includes("stop") && !world.terminals["t1"]) {
-      stopped = argv.at(-1) ?? "";
+    if (argv[0] === "systemctl" && !world.terminals["t1"]) {
+      cleanup.push([...argv]);
       return { code: 0, out: "", err: "" };
     }
     return base.run(argv);
   };
   await closeLane({ ...base, run }, { ...lane, slice }, "done");
-  expect(stopped).toBe(slice.unit);
+  expect(cleanup).toEqual([
+    ["systemctl", "--user", "stop", slice.unit],
+    ["systemctl", "--user", "revert", slice.unit],
+  ]);
   expect(signals).toEqual([["kill", "-TERM", "902"]]);
 });
 
@@ -146,9 +149,14 @@ const scoped = async (choom: boolean, failure = "") => {
   const properties: string[][] = [];
   const run: Runner = async (argv) => {
     const ok = (out = "") => ({ code: 0, out, err: "" });
-    if (argv[0] === "systemd-run") return ok(choom ? "/usr/bin/choom" : "");
+    if (argv[0] === "systemd-run") {
+      if (failure === "policy" && argv.includes("OOMPolicy=continue"))
+        return { code: 1, out: "", err: "Unknown assignment: OOMPolicy" };
+      return ok(choom ? "/usr/bin/choom" : "");
+    }
     if (argv[0] === "systemctl") {
       if (argv.includes("stop")) return { code: 1, out: "", err: "rollback failed" };
+      if (argv.includes("revert")) return { code: 1, out: "", err: "revert failed" };
       if (failure === "start" && argv.includes("start")) return { code: 124, out: "", err: "timeout" };
       if (argv.includes("set-property")) properties.push([...argv]);
       if (argv.includes("show")) {
@@ -178,28 +186,28 @@ for (const choom of [true, false]) {
       events: join(state.dir, "dori.slice", "dori-lanes.slice", unit, "memory.events"),
     });
     expect(properties).toEqual([
-      ["systemctl", "--user", "set-property", "--runtime", "dori-lanes.slice", "MemoryMax=85%"],
-      [
-        "systemctl",
-        "--user",
-        "set-property",
-        "--runtime",
-        unit,
-        "MemoryMax=268435456",
-        "MemorySwapMax=0",
-        "CPUWeight=80",
-      ],
+      ["systemctl", "--user", "set-property", "dori-lanes.slice", "MemoryMax=85%"],
+      ["systemctl", "--user", "set-property", unit, "MemoryMax=268435456", "MemorySwapMax=0", "CPUWeight=80"],
     ]);
     const agent = choom ? "choom -n 500 -- agent" : "agent";
     expect(hcSent(world)).toEqual([
-      `systemd-run --user --scope --quiet --collect --slice=${unit} -p OOMPolicy=continue -- ${agent} 'two words'`,
+      `systemd-run --user --scope --quiet --collect --slice=${unit} -p TimeoutStopSec=10s -p OOMPolicy=continue -- ${agent} 'two words'`,
     ]);
   });
 }
 
+test.if(process.platform === "linux")("a rejected OOMPolicy keeps the scope and its stop timeout", async () => {
+  const { lane, world } = await scoped(false, "policy");
+  expect(hcSent(world)).toEqual([
+    `systemd-run --user --scope --quiet --collect --slice=${lane?.slice?.unit} -p TimeoutStopSec=10s -- agent 'two words'`,
+  ]);
+});
+
 for (const failure of ["start", "create"]) {
   test.if(process.platform === "linux")(`launch reports cleanup when ${failure} fails`, async () => {
-    await expect(scoped(false, failure)).rejects.toThrow(/(timeout|terminal unavailable).*rollback failed/);
+    await expect(scoped(false, failure)).rejects.toThrow(
+      /(timeout|terminal unavailable).*rollback failed.*revert failed/,
+    );
   });
 }
 
@@ -208,8 +216,11 @@ test.if(process.platform === "linux")("a lane closes when its terminal and its s
   const { lane } = await launchLane(base, input);
   delete world.terminals["t1"];
   const slice = { unit: "dori-lanes-abc.slice", events: join(state.dir, "memory.events") };
-  const run: Runner = async (argv) =>
-    argv[0] === "systemctl" ? { code: 5, out: "", err: "Unit not loaded." } : base.run(argv);
+  const run: Runner = async (argv) => {
+    if (argv.includes("stop")) return { code: 5, out: "", err: "Unit not loaded." };
+    if (argv.includes("revert")) return { code: 0, out: "", err: "" };
+    return base.run(argv);
+  };
   await closeLane({ ...base, run }, { ...lane, slice }, "done");
   const closed = await base.registry.read(input.key);
   expect(closed?.status).toBe("closed");

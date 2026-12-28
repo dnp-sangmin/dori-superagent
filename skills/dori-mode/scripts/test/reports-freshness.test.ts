@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { freshnessTick } from "../src/freshness.ts";
+import { watchTick } from "../src/done-flow.ts";
+import type { Runner } from "../src/run.ts";
 import { Reports } from "../src/reports.ts";
 import type { Lane } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
@@ -30,6 +32,22 @@ beforeEach(() => {
 });
 
 afterEach(() => state.done());
+
+test.if(process.platform === "linux")("a post keeps the OOM reason recorded while its hook runs", async () => {
+  const now = T0 + 21 * MIN;
+  const deps = depsFor(newWorld(), fakeClock(now), state.dir, { hooks: { threadReply: ["notify"] } });
+  const events = `${state.dir}/memory.events`;
+  await Bun.write(events, "oom 0\noom_kill 1\n");
+  await deps.registry.write({ ...lane, slice: { unit: "dori-lanes-abc.slice", events } });
+  reports.report(lane.key, "blocker", "waiting", T0);
+  const run: Runner = async (argv) => {
+    if (argv[0] === "notify") await watchTick(deps);
+    return deps.run(argv);
+  };
+  await freshnessTick({ ...deps, run }, "/home/test");
+  expect(await deps.registry.read(lane.key)).toMatchObject({ reason: "shared memory limit", lastAutoReplyAt: now });
+  expect(await watchTick(deps)).toEqual([]);
+});
 
 test("compaction failure stalls immediately and Working resumes progress", () => {
   // Given a fresh running lane.

@@ -124,6 +124,12 @@ export class Registry {
     renameSync(tmp, this.path(lane.key));
   }
 
+  // A sweep can wait on a pane or hook while watch records an OOM or closes the lane.
+  async patchOpen(key: string, patch: Partial<Lane>): Promise<void> {
+    const current = await this.read(key);
+    if (current && statusOf(current) !== "closed") await this.write({ ...current, ...patch });
+  }
+
   // Reading never creates the lanes directory (dori boot is read-only); write() creates it.
   private files(): string[] {
     try {

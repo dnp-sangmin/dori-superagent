@@ -45,6 +45,10 @@ Work no script can check (a design review, a judgement call) stays in the lane's
 
 Add `"laneScope": { "memoryMaxGb": 8, "cpuWeight": 100 }` to the config to limit each new terminal lane to 8 GiB with no swap. Fractional GiB work. CPU weight is relative, from 1 to 10000. All lanes together get at most 85% of host memory.
 
+Start `agentCommand` with an executable, not a shell alias, function or assignment. For variables use `["env", "FOO=bar", "omo", "{prompt}"]`. On unattended hosts run `loginctl enable-linger` as the lane user so the user manager stays up after logout.
+
+The slice limits persist across reboots. Close and failed launches remove the lane's settings after stopping its slice. The shared 85% cap stays in place.
+
 Each agent runs in a scope inside its own slice. When available, `choom` sets the agent's OOM score adjustment to 500 so the kernel prefers it over the terminal server. Keep shared services outside the slice. Close stops the slice and checks the terminal's process tree for surviving workers. Workers that leave both can escape cleanup.
 
 When the kernel kills a process, the agent may survive. `dori watch` prints `LANE_OOM` and records the reason once. It does not stop or restart the lane.
@@ -93,6 +97,6 @@ Exit code 0 and echoed input are not proof the agent got the message. A reply fr
 - Sessions that turn blocked or ask a question: answer them or bring them to the owner.
 - Sessions that report a bug: reproduce it before it counts, then give it its own thread.
 - `dori dead-panes` reports agent panes that stopped; restart the session in place (`<agent> --session <id>`) unless its work is finished.
-  For a scoped lane, use `slice.unit` from the registry in place of `<unit>` to keep the limit:
-  `systemd-run --user --scope --quiet --collect --slice=<unit> -p OOMPolicy=continue -- choom -n 500 -- <agent> --session <id>`.
-  Omit `choom -n 500 --` if unavailable.
+  For an open scoped lane, use its saved `slice.unit` for `<unit>` even after a reboot:
+  `systemd-run --user --scope --quiet --collect --slice=<unit> -p TimeoutStopSec=10s -p OOMPolicy=continue -- choom -n 500 -- <agent> --session <id>`.
+  Omit `choom -n 500 --` if unavailable and `-p OOMPolicy=continue` if the manager rejects that property. A closed lane no longer has limits.

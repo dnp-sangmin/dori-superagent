@@ -117,11 +117,11 @@ export const checkPausedLane = async (deps: FlowDeps, lane: Lane): Promise<Pause
   if (!working) {
     // Idle again: the next working stretch is new information and is reported again.
     if (lane.pausedSeenWorking || lane.lastFreshnessNote)
-      await deps.registry.write({ ...lane, pausedSeenWorking: undefined, lastFreshnessNote: undefined });
+      await deps.registry.patchOpen(lane.key, { pausedSeenWorking: undefined, lastFreshnessNote: undefined });
     return null;
   }
   if (!lane.pausedSeenWorking) {
-    await deps.registry.write({ ...lane, pausedSeenWorking: true });
+    await deps.registry.patchOpen(lane.key, { pausedSeenWorking: true });
     return null;
   }
   return { lane, outcome: "working-while-paused" };
