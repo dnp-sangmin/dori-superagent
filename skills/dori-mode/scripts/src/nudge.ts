@@ -20,20 +20,21 @@ type Sweep = { readonly deps: FlowDeps; readonly ref: Ref; readonly now: number;
 
 /** Asks a lane that has gone quiet for a progress line, once per silence. Unsent text in its input is named instead. */
 export const nudgeSilent = async ({ deps, ref, now, acts }: Sweep, record: Lane, silentMin: number): Promise<Lane> => {
-  const rts = runtimesOf(deps);
-  const lane = { ...record, lastNudgeAt: now };
   const screen = await screenOf(deps, ref);
-  if (screen !== undefined && hasDraft(screen)) {
-    await deps.registry.write(lane);
+  // What cannot be read may hold a draft: nothing is typed, and the next sweep looks again.
+  if (screen === undefined) return record;
+  const open = await deps.registry.read(record.key);
+  if (!open || statusOf(open) !== statusOf(record)) return record;
+  const text = `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`;
+  const draft = hasDraft(screen);
+  const delivery = draft ? undefined : await sendVerified(runtimesOf(deps), deps.clock, ref, text);
+  const latest = (await deps.registry.read(record.key)) ?? record;
+  const lane = { ...latest, lastNudgeAt: now };
+  await deps.registry.write(lane);
+  if (draft) {
     const detail = `${silentMin} min silent and not nudged: unsent text stands in its input`;
     acts.push({ kind: "warning", lane: lane.key, detail });
-    return lane;
-  }
-  const text = `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`;
-  // What cannot be read may hold a draft: nothing is typed.
-  const delivery = screen === undefined ? "failed" : await sendVerified(rts, deps.clock, ref, text);
-  await deps.registry.write(lane);
-  acts.push({ kind: "nudged", lane: lane.key, detail: `${silentMin} min silent, delivery ${delivery}` });
+  } else acts.push({ kind: "nudged", lane: lane.key, detail: `${silentMin} min silent, delivery ${delivery}` });
   return lane;
 };
 

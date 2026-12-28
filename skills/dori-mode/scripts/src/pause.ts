@@ -8,7 +8,8 @@ import { type Lane, type LaneStatus, sessionOf, statusOf, withStatus } from "./r
 /**
  * One state for "wait": a paused lane is skipped by the freshness sweep and its agent's goal is paused,
  * so neither a nudge nor goal continuation wakes it until it is resumed (issue #11). The lane is marked
- * paused only once the pane shows the goal paused: a silenced lane whose goal still runs is the bug itself.
+ * paused only once the pane shows the goal paused, or shows that its model provider stopped it, so that no turn runs: a
+ * silenced lane whose goal still runs is the bug itself.
  */
 export type PauseResult = { readonly lane: Lane; readonly lines: readonly string[]; readonly code: 0 | 2 | 3 };
 
@@ -47,12 +48,14 @@ const goalCommand = async (
   // hc types only by force into a lane that its model provider stopped: omo reports it as an error or a block.
   const stopped = stoppedByProvider(first);
   const sent = await sendVerified(rts, deps.clock, ref, text, stopped ? "any" : undefined, stopped);
-  if (sent === "failed") return stopped ? "stopped" : "failed";
+  if (sent === "failed") return "failed";
   for (let attempt = 0; attempt < READ_BACK_TRIES; attempt++) {
     if (await done()) return "confirmed";
     await deps.clock.sleep(700);
   }
-  return stopped ? "stopped" : "unconfirmed";
+  // No answer, and still stopped where it was: no turn runs in it.
+  if (!stopped || (await statusLookup(rts, ref)).status === "working") return "unconfirmed";
+  return stoppedByProvider(await readScreen(rts, ref, 200)) ? "stopped" : "unconfirmed";
 };
 
 /** The status a paused lane had before its pause. */

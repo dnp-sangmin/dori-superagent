@@ -128,7 +128,7 @@ test("an adopted lane whose pane is gone does not end the sweep of the lanes aft
   await deps.registry.write({ ...adopted, key: "a-gone", lastReplyAt: T0 });
   await deps.registry.write({ ...adopted, key: "b-here", lastReplyAt: T0, sessionRef: { runtime: "hc", id: "t8" } });
   const acts = await freshnessTick(deps, "/home/test");
-  expect(acts.filter((a) => a.kind === "nudged").map((a) => a.lane)).toEqual(["a-gone", "b-here"]);
+  expect(acts.filter((a) => a.kind === "nudged").map((a) => a.lane)).toEqual(["b-here"]);
 });
 
 test.each([
@@ -157,3 +157,18 @@ test.each([
     expect(world.calls.filter((c) => c.includes("send"))).toEqual([]);
   },
 );
+
+test.each([
+  ["nothing could be typed", { foreground: { name: "zsh", argv: ["zsh"], pid: 950 } }, undefined],
+  ["the lane went to work again", {}, "working"],
+])("a stopped lane is not called paused when %s", async (_name, over, onEnterStatus) => {
+  const world = newWorld();
+  const screen = PROVIDER_FAILED + box("", FAILED);
+  world.terminals = { t7: hcTerm({ status: { state: "error" }, screen, ...over }) };
+  if (onEnterStatus) world.onEnterStatus = onEnterStatus;
+  const deps = depsFor(world, fakeClock(T0), state.dir, { nudgeAfterMin: 20 });
+  await deps.registry.write(lane);
+  const paused = await pauseLane(deps, lane, "wait");
+  expect(paused.code).toBe(3);
+  expect((await deps.registry.read(lane.key))?.status).toBe("working");
+});

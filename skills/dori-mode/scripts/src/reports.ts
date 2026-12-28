@@ -101,9 +101,11 @@ const COMPACTION_FAILED =
   /compaction (?:failed|failure|error)|failed to compact|error (?:during|in) compaction|auto-?compaction failed/gi;
 
 const inputAt = (visible: string): number => [...visible.matchAll(/^\s*❯/gm)].at(-1)?.index ?? visible.length;
+/** A caller may hand over more history than the last screen; what is older says nothing about now. */
+const BOX_ROWS = 60;
 /** omo's input box: what stands in it unsent, the text above it, and the footer under its rule. */
 const inputBox = (screen: string) => {
-  const visible = Bun.stripANSI(screen);
+  const visible = Bun.stripANSI(screen).split("\n").slice(-BOX_ROWS).join("\n");
   const at = inputAt(visible);
   const rows = visible.slice(at).trimStart().split("\n");
   const rule = rows.findIndex((row) => /^\s*─{3}/.test(row));
@@ -122,7 +124,8 @@ export const hasDraft = (screen: string): boolean => Boolean(inputBox(screen)?.t
  */
 export const stoppedByProvider = (screen: string): boolean => {
   const box = inputBox(screen);
-  if (!box || box.typed || Bun.stripANSI(screen).search(COMPACTION_FAILED) >= 0) return false;
+  if (!box || box.typed || box.above.search(COMPACTION_FAILED) >= 0 || box.footer.search(COMPACTION_FAILED) >= 0)
+    return false;
   if (box.footer.includes("failed · provider_error")) return true;
   const last = box.above
     .split("\n")
