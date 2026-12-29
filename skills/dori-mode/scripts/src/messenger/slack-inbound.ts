@@ -203,13 +203,14 @@ export const pollSlackInbound = async (
       add({ source: "unread", channel: c.id, ts: "", text: `${c.mention_count ?? 0} mention(s), unread` });
   }
   const mark = async (): Promise<void> => {
-    try {
-      for (const t of read.values()) await ledger.showed(t.channel, t.rootTs, t.seenTs, opts.viewOnce);
-      for (const t of gone) await ledger.forget(t.channel, t.rootTs);
-    } catch (e) {
-      opts.warn?.(
-        `thread list: ${e instanceof Error ? e.message : String(e)}; replies of this poll may be printed again`,
-      );
+    let failed: unknown;
+    // Each on its own: on a full disk a place still moves in memory, or its replies are printed at every poll.
+    const attempt = (change: Promise<void>) => change.catch((e: unknown) => void (failed ??= e));
+    for (const t of read.values()) await attempt(ledger.showed(t.channel, t.rootTs, t.seenTs, opts.viewOnce));
+    for (const t of gone) await attempt(ledger.forget(t.channel, t.rootTs));
+    if (failed) {
+      const why = failed instanceof Error ? failed.message : String(failed);
+      opts.warn?.(`thread list: ${why}; replies of this poll may be printed again`);
     }
   };
   if (opts.afterPrint) opts.afterPrint(mark);

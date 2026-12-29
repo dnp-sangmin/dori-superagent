@@ -31,7 +31,7 @@ export const twoMachines = () => {
         }
         const q = new URLSearchParams(String(init?.body ?? String(url).split("?")[1] ?? ""));
         const said = method.startsWith("conversations.replies") && existsSync(${JSON.stringify(join(state.dir, "said.json"))}) ? JSON.parse(readFileSync(${JSON.stringify(join(state.dir, "said.json"))}, "utf8")) : [];
-        return Response.json({ ok: true, user_id: "U_DORI", channel: "C1", ts: "9.1", messages: said.filter((m) => Number(m.ts) > Number(q.get("oldest") ?? 0)) });
+        return Response.json({ ok: true, user_id: "U_DORI", channel: "C1", ts: "9.1", messages: said.filter((m) => (!q.get("ts") || m.thread_ts === q.get("ts")) && Number(m.ts) > Number(q.get("oldest") ?? 0)) });
       });`,
     );
   });

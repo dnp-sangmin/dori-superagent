@@ -31,25 +31,25 @@ test("the next machine does not print again what the old one printed, and prints
   expect([read.includes("first"), read.includes("second")]).toEqual([false, true]);
 });
 
-test("a full disk does not make every poll print the same reply again", async () => {
+test("a full disk does not make every poll print the same replies again, in any thread", async () => {
   const at = Math.floor(Date.now() / 1000);
+  const texts = ["first", "second", "third"];
   await machine("old")("right", "take", "--alone");
-  const place = [{ channel: "C1", rootTs: `${at - 9}.1`, seenTs: `${at - 9}.1` }];
-  writeFileSync(join(state.dir, "old", "slack-threads.json"), JSON.stringify(place));
-  writeFileSync(
-    join(state.dir, "said.json"),
-    JSON.stringify([{ ts: `${at}.1`, thread_ts: `${at - 9}.1`, user: "U_OWNER", text: "first" }]),
-  );
+  const roots = texts.map((_, n) => `${at - 9 + n}.1`);
+  const places = roots.map((rootTs) => ({ channel: "C1", rootTs, seenTs: rootTs }));
+  writeFileSync(join(state.dir, "old", "slack-threads.json"), JSON.stringify(places));
+  const said = texts.map((text, n) => ({ ts: `${at + n}.1`, thread_ts: roots[n], user: "U_OWNER", text }));
+  writeFileSync(join(state.dir, "said.json"), JSON.stringify(said));
   const proc = machine("old", "required", FULL_DISK).start("inbound", "slack", "--loop", "0.001");
-  const count = (text: string, of: RegExp) => [...text.matchAll(of)].length;
-  let said = "";
+  let out = "";
+  const count = (of: RegExp) => [...out.matchAll(of)].length;
   for await (const chunk of proc.stdout) {
-    said += new TextDecoder().decode(chunk);
-    if (count(said, /^CALL auth/gm) && count(said, /^CALL conversations\.(replies|history)/gm) >= 4) break;
+    out += new TextDecoder().decode(chunk);
+    if (count(/^CALL client\.counts/gm) > 4) break; // one for each poll
   }
   proc.kill();
-  expect(count(said, /^INBOUND .*first/gm)).toBe(1);
-  expect(said).toContain("cannot store which posts were printed");
+  expect(texts.map((text) => count(new RegExp(`^INBOUND .*${text}`, "gm")))).toEqual([1, 1, 1]);
+  expect(out).toContain("cannot store which posts were printed");
 });
 
 test("a hand-over from another version of Dori is refused, and nothing changes", async () => {
