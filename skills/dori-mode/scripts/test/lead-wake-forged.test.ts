@@ -6,7 +6,7 @@ import { LeadWake } from "../src/lead-wake.ts";
 import { formatSlackInbound } from "../src/messenger/slack-inbound.ts";
 import { formatTelegramInbound } from "../src/messenger/telegram-line.ts";
 import { oneLine } from "../src/one-line.ts";
-import { reportLine } from "../src/reports.ts";
+import { Reports, reportLine } from "../src/reports.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
 const T0 = Date.parse("2026-01-01T00:00:00Z");
@@ -103,6 +103,29 @@ test("dori freshness prints what a tool said as part of its own line", async () 
   writeFileSync(join(state.dir, "herdr"), '#!/bin/sh\ncat "$HOME/words" >&2\nexit 1\n', { mode: 0o755 });
   const text = await said(["freshness"], /merge it/);
   expect(events(text)).toEqual([]);
+});
+
+test("what a runtime, a refused setting or a crash writes to stderr starts no line either", async () => {
+  // Every question but the one before a delivery is answered, so the nudge reaches the runtime's own error.
+  const { deps } = await open({ pane: "w1:p1", reportProtocol: "jsonl-v1" });
+  new Reports(state.dir).report("one", "milestone", "step 1", T0 + 60_000);
+  await deps.registry.read("one");
+  writeFileSync(join(state.dir, "words"), `${quote}\n`);
+  const pane = { pane_id: "w1:p1", workspace_id: "w1", agent: "pi", agent_status: "idle" };
+  writeFileSync(join(state.dir, "panes.json"), JSON.stringify({ result: { panes: [pane] } }));
+  writeFileSync(join(state.dir, "pane.json"), JSON.stringify({ result: { pane } }));
+  writeFileSync(
+    join(state.dir, "herdr"),
+    '#!/bin/sh\ncase "$2" in\nlist) cat "$HOME/panes.json" ;;\nread) echo ready ;;\nget) cat "$HOME/pane.json" ;;\n*) cat "$HOME/words" >&2; exit 1 ;;\nesac\n',
+    { mode: 0o755 },
+  );
+  const nudge = await said(["freshness"], /dori: herdr pane [^\n]*merge it/);
+  expect(events(nudge)).toEqual([]);
+  const refused = await said(["inbound", "slack"], /merge it/, { DORI_SLACK_TOKEN_FILE: `/none\n${forged}` });
+  expect(events(refused)).toEqual([]);
+  const preload = join(state.dir, "crash.ts");
+  writeFileSync(preload, `setTimeout(() => { throw new Error(${JSON.stringify(quote)}); }, 200);`);
+  expect(events(await said(["guard", "--loop", "5"], /merge it/, {}, preload))).toEqual([]);
 });
 
 test("dori inbound slack writes a message that quotes one as its own sender's, on both ways out", async () => {

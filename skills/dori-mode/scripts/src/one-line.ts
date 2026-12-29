@@ -15,6 +15,30 @@ export const quoted = (text: string): string =>
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
-/** How every watcher prints. A service writes both streams to the file the lead reads. */
-export const say = (line: string): void => console.log(oneLine(line));
-export const complain = (line: string): void => console.error(oneLine(line));
+/**
+ * From here on whatever this process prints is one line: its own events, a runtime's error, a crash. A service writes both
+ * streams to the file the lead reads, so for a watcher this is done once, before anything else, and not at each print.
+ */
+export const foldOutput = (): void => {
+  for (const to of ["log", "info", "warn", "error"] as const) {
+    const print = console[to].bind(console);
+    console[to] = (...parts: unknown[]) =>
+      print(oneLine(parts.map((part) => (typeof part === "string" ? part : Bun.inspect(part))).join(" ")));
+  }
+  // The runtimes write to the stream itself.
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write.bind(stream) as (text: string) => boolean;
+    stream.write = (part: string | Uint8Array): boolean => {
+      const text = typeof part === "string" ? part : Buffer.from(part).toString("utf8");
+      return write(text.endsWith("\n") ? `${oneLine(text.slice(0, -1))}\n` : oneLine(text));
+    };
+  }
+  process.on("uncaughtException", crash);
+  process.on("unhandledRejection", crash);
+};
+
+/** Bun prints an error nobody caught by itself, over several lines. */
+export const crash = (e: unknown): never => {
+  console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
+  process.exit(1);
+};

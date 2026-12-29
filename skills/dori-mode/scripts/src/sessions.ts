@@ -8,7 +8,6 @@ import {
   type SessionRef,
 } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { complain } from "./one-line.ts";
 import { statusOf } from "./registry.ts";
 import type { Clock } from "./run.ts";
 
@@ -95,7 +94,9 @@ export const shellInFront = async (rts: Runtimes, ref: SessionRef): Promise<bool
   try {
     return (await rts.for(ref).probe(ref)).shellInFront;
   } catch (e) {
-    complain(`shellInFront ${ref.id}: probe failed (${e instanceof Error ? e.message : String(e)}); holding the send`);
+    console.error(
+      `shellInFront ${ref.id}: probe failed (${e instanceof Error ? e.message : String(e)}); holding the send`,
+    );
     return true;
   }
 };
@@ -117,7 +118,7 @@ export const sendVerified = async (
 ): Promise<Delivery> => {
   if (/`|\$\(/.test(text)) throw new UnsafeTextError("refusing to send text containing a backtick or $(");
   const before = await statusLookup(rts, ref);
-  if (before.error) complain(`sendVerified ${ref.id}: status lookup failed before send: ${before.error}`);
+  if (before.error) console.error(`sendVerified ${ref.id}: status lookup failed before send: ${before.error}`);
   // No running agent means a bare shell, where typed text runs as a command (#66). A failed lookup is doubt: refuse.
   if (before.status === undefined || !ALIVE_STATUSES.has(before.status)) return "failed";
   const outcome = await rts
@@ -126,15 +127,15 @@ export const sendVerified = async (
   if (outcome.kind === "no-agent" || outcome.kind === "not-ready") return "failed";
   if (outcome.kind === "ambiguous") {
     // The text may already be there: report it and let the caller decide, never send it again.
-    complain(`sendVerified ${ref.id}: delivery ambiguous: ${outcome.detail}`);
+    console.error(`sendVerified ${ref.id}: delivery ambiguous: ${outcome.detail}`);
     return "unconfirmed";
   }
-  if (outcome.kind === "typed") complain(`sendVerified ${ref.id}: text typed but Enter failed`);
+  if (outcome.kind === "typed") console.error(`sendVerified ${ref.id}: text typed but Enter failed`);
   if (before.status === "working") return "unconfirmed";
   for (let attempt = 0; attempt < 6; attempt++) {
     await clock.sleep(700);
     const after = await statusLookup(rts, ref);
-    if (after.error) complain(`sendVerified ${ref.id}: status lookup failed: ${after.error}`);
+    if (after.error) console.error(`sendVerified ${ref.id}: status lookup failed: ${after.error}`);
     if (after.status === "working") return "delivered";
   }
   return "unconfirmed";
