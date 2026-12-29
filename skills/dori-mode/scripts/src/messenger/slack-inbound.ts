@@ -118,19 +118,17 @@ export const pollSlackInbound = async (
   )) as {
     threads?: readonly ThreadView[];
   };
-  const own = await ledger.list();
-  const readBelow = new Set(own.map((t) => `${t.channel}:${t.rootTs}`));
   for (const t of view.threads ?? []) {
     const channel = t.root_msg?.channel;
     if (!channel) continue;
+    // The view may not show every unread reply, so it does not move a thread's place: only the thread itself does, below.
     for (const m of t.unread_replies ?? []) {
-      // The view may not show every unread reply. Those of a thread the Dori posted in are read from the thread itself.
-      if (!m.ts || !fromOthers(m) || readBelow.has(`${channel}:${m.thread_ts}`)) continue;
+      if (!m.ts || !fromOthers(m)) continue;
       add({ source: "threads-view", channel, ts: m.ts, threadTs: m.thread_ts, user: m.user, text: m.text });
     }
   }
 
-  for (const t of own) {
+  for (const t of await ledger.list()) {
     const r = (await slack.call("conversations.replies", {
       channel: t.channel,
       ts: t.rootTs,

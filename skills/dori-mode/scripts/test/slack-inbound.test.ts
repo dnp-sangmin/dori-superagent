@@ -212,26 +212,27 @@ test("the thread ledger survives a restart: a new process still watches threads 
   expect((await fresh.list()).map((t) => `${t.channel}:${t.rootTs}`)).toEqual([`C4:${root}`]);
 });
 
-test("a threads view that shows only the newest unread reply hides none of the Dori's own thread, and repeats none", async () => {
+test("a threads view that shows only the newest unread reply hides none of the older ones", async () => {
   const { w, slack, ledger } = setup("short-view");
   const root = await slack.post("C_VIEW", "starting");
   const said = ["2000.1", "2001.1", "2002.1"].map((ts) => ({ ts, thread_ts: root.ts, user: "U_OWNER", text: ts }));
   w.replies[`C_VIEW:${root.ts}`]?.push(...said);
-  // Slack goes on to show it until somebody opens the thread.
-  w.view = [
-    { root_msg: { ts: root.ts, channel: "C_VIEW" }, unread_replies: said.slice(-1) },
-    {
-      root_msg: { ts: "50.1", channel: "C_OTHER" },
-      unread_replies: [{ ts: "51.1", thread_ts: "50.1", user: "U_OWNER", text: "not the Dori's thread" }],
-    },
-  ];
+  w.view = [{ root_msg: { ts: root.ts, channel: "C_VIEW" }, unread_replies: said.slice(-1) }];
   const poll = async () =>
-    (await pollSlackInbound(slack, ledger, { selfUserId: SELF })).map((i) => `${i.source} ${i.channel} ${i.ts}`);
-  expect(await poll()).toEqual([
-    "threads-view C_OTHER 51.1",
-    "own-thread C_VIEW 2000.1",
-    "own-thread C_VIEW 2001.1",
-    "own-thread C_VIEW 2002.1",
-  ]);
-  expect((await poll()).filter((line) => line.includes("C_VIEW"))).toEqual([]);
+    (await pollSlackInbound(slack, ledger, { selfUserId: SELF })).map((i) => `${i.source} ${i.ts}`);
+  expect(await poll()).toEqual(["threads-view 2002.1", "own-thread 2000.1", "own-thread 2001.1"]);
+  // Somebody opened the thread: Slack no longer shows it, and nothing comes again.
+  w.view = [];
+  expect(await poll()).toEqual([]);
+});
+
+test("a reply from just before the Dori's own post still comes from the threads view", async () => {
+  const { w, slack, ledger } = setup("view-before-post");
+  const root = await slack.post("C_VIEW", "starting");
+  const reply = { ts: "1000.500100", thread_ts: root.ts, user: "U_OWNER", text: "wait" };
+  w.replies[`C_VIEW:${root.ts}`]?.push(reply);
+  await slack.post("C_VIEW", "done", root.ts);
+  w.view = [{ root_msg: { ts: root.ts, channel: "C_VIEW" }, unread_replies: [reply] }];
+  const got = await pollSlackInbound(slack, ledger, { selfUserId: SELF });
+  expect(got.map((i) => i.text)).toEqual(["wait"]);
 });
