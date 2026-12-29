@@ -14,6 +14,9 @@ export type Handover = {
   readonly shown: Readonly<Record<string, number>>;
 };
 
+export const CHANGED =
+  "the right was changed by another command meanwhile: `dori right` on both machines says who answers now";
+
 export const threadPlaces = (stateDir: string): LedgerThread[] => {
   const path = join(stateDir, "slack-threads.json");
   try {
@@ -96,7 +99,7 @@ export const readTo = (stateDir: string): Pick<Handover, "shown" | "threads"> =>
   shown: Object.fromEntries(shownPosts(stateDir)),
 });
 
-export const takeOver = (stateDir: string, { threads, shown }: Handover): void => {
+export const takeOver = (stateDir: string, { threads, shown }: Omit<Handover, "to" | "epoch">): void => {
   replaceDurably(join(stateDir, "slack-threads.json"), threads);
   replaceDurably(join(stateDir, HANDED), shown);
   saveShown(stateDir, new Map([...shownPosts(stateDir), ...Object.entries(shown)]));

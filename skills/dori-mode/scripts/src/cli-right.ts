@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AnswerRight } from "./answer-right.ts";
 import { type Cli, type Command, die } from "./cli-context.ts";
 import { configPath, type DoriConfig, loadConfig } from "./config.ts";
-import { handoverText, readHandover } from "./handover.ts";
+import { CHANGED, handoverText, readHandover } from "./handover.ts";
 import { machineId, machineName } from "./machine-name.ts";
 import { type Clock, realClock, runtimesOf } from "./run.ts";
 
@@ -24,16 +24,20 @@ export const answerRight = (config: DoriConfig, clock: Clock = realClock): Answe
  * as they did before there was one.
  */
 export const watchedRight = (config: DoriConfig) => {
-  let right = answerRight(config);
+  let needed = answerRight(config) !== undefined;
   const now = async () => {
+    let read: DoriConfig;
     try {
       // No file reads as no setting, but one that a tool is just replacing is no word that the setting is gone.
-      if (right && !existsSync(configPath())) throw new Error(`${configPath()} is not there`);
-      right = answerRight(await loadConfig());
+      if (needed && !existsSync(configPath())) throw new Error(`${configPath()} is not there`);
+      read = await loadConfig();
     } catch (e) {
-      if (right) throw e;
+      if (needed) throw e;
+      return undefined;
     }
-    return right;
+    // Known before the right is built: where it cannot be had, this watch stops, and stays stopped.
+    needed = read.answerRight === "required";
+    return answerRight(read);
   };
   const write = async <T>(send: () => Promise<T>): Promise<T> => {
     const held = await now();
@@ -81,6 +85,12 @@ export const right: Command = async (cli) => {
     const handover = await held.give(to, settled, wait * 1000);
     const file = handoverFile(config, to);
     writeFileSync(file, handoverText(handover), { mode: 0o600 });
+    // `take --alone` records first and then removes the file, so one of the two sees the other.
+    const { holder, epoch } = held.state();
+    if (holder !== null || epoch !== handover.epoch) {
+      rmSync(file, { force: true });
+      die(CHANGED);
+    }
     console.log(`GIVEN epoch=${handover.epoch} ${file}\nNobody answers until ${to} runs: dori right take <that file>`);
   } else if (verb === "take" && values["alone"]) {
     if (target) die("take either the hand-over file or --alone: with --alone the file would not be read");
