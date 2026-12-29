@@ -3,29 +3,30 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
+import { href } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
-import { hc, herdrRestarted, idIn, running, setup } from "./up-resume-setup.ts";
+import { herdrRestarted, idIn, running, setup } from "./up-resume-setup.ts";
 import { printRoles, upResume } from "../src/up-resume.ts";
 
 describe("dori up --resume", () => {
   test("after a reboot all four roles are back, the lead and duty in the conversation they had, in the same directory", async () => {
-    const { d, resume, sent, reboot } = setup("hc");
+    const { d, resume, sent, reboot } = setup("herdr");
     expect(await resume("/w")).toEqual([
-      "OPENED lead hc:t1",
-      "OPENED duty hc:t2",
-      "OPENED duty-loop hc:t3",
-      "OPENED hourly-loop hc:t4",
-      "UP runtime=hc lead=hc:t1",
+      "OPENED lead w1:p2",
+      "OPENED duty w1:p3",
+      "OPENED duty-loop w1:p4",
+      "OPENED hourly-loop w1:p5",
+      "UP runtime=herdr lead=w1:p2",
     ]);
     const first = sent();
     expect([idIn(first[0]), idIn(first[1])]).toEqual([expect.any(String), expect.any(String)]);
     expect(idIn(first[0])).not.toBe(idIn(first[1]));
     reboot();
     expect((await resume()).slice(0, 4)).toEqual([
-      "RESUMED lead hc:t5",
-      "RESUMED duty hc:t6",
-      "RESUMED duty-loop hc:t7",
-      "RESUMED hourly-loop hc:t8",
+      "RESUMED lead w1:p6",
+      "RESUMED duty w1:p7",
+      "RESUMED duty-loop w1:p8",
+      "RESUMED hourly-loop w1:p9",
     ]);
     const [lead = "", duty = "", ...loops] = sent();
     // The same commands, and for an agent one text with them: the engine holds a turn that was cut off until someone speaks.
@@ -34,67 +35,66 @@ describe("dori up --resume", () => {
     expect(loops).toEqual(first.slice(2));
     expect(first.join("\n")).not.toContain("[RESTARTED]");
     expect(JSON.parse(readFileSync(join(d.store.root, "up.json"), "utf8"))).toMatchObject({ cwd: "/w" });
-    expect(d.store.roles()).toMatchObject({ lead: hc("t5"), "hourly-loop": hc("t8") });
+    expect(d.store.roles()).toMatchObject({ lead: href("w1:p6"), "hourly-loop": href("w1:p9") });
   });
 
   test("run again it opens and types nothing; one role that is down comes back alone", async () => {
-    const { w, resume, sent } = setup("hc");
+    const { w, resume, sent } = setup("herdr");
     await resume("/w");
-    w.hc.terminals.forEach((t) => (t.foreground = running));
-    w.hc.calls.length = 0;
+    for (const p of w.panes.values()) p.foreground = [running];
+    w.calls.length = 0;
     expect((await resume()).slice(0, 4)).toEqual([
-      "KEPT lead hc:t1",
-      "KEPT duty hc:t2",
-      "KEPT duty-loop hc:t3",
-      "KEPT hourly-loop hc:t4",
+      "KEPT lead w1:p2",
+      "KEPT duty w1:p3",
+      "KEPT duty-loop w1:p4",
+      "KEPT hourly-loop w1:p5",
     ]);
     expect(sent()).toEqual([]);
-    w.hc.terminals.get("t3")!.state = "finished";
+    w.panes.delete("w1:p4");
     expect((await resume()).slice(0, 4)).toEqual([
-      "KEPT lead hc:t1",
-      "KEPT duty hc:t2",
-      "RESUMED duty-loop hc:t5",
-      "KEPT hourly-loop hc:t4",
+      "KEPT lead w1:p2",
+      "KEPT duty w1:p3",
+      "RESUMED duty-loop w1:p6",
+      "KEPT hourly-loop w1:p5",
     ]);
   });
 
   test("messages that waited for the lead go to its new session, once", async () => {
-    const { d, resume, reboot } = setup("hc");
+    const { d, resume, reboot } = setup("herdr");
     await resume("/w");
-    d.store.enqueue(hc("t1"), { at: 5, from: "lane", text: "while you were away" });
+    d.store.enqueue(href("w1:p2"), { at: 5, from: "lane", text: "while you were away" });
     reboot();
     await resume();
-    expect(d.store.queued(hc("t5")).map((m) => m.text)).toEqual(["while you were away"]);
-    expect(d.store.queued(hc("t1"))).toEqual([]);
+    expect(d.store.queued(href("w1:p6")).map((m) => m.text)).toEqual(["while you were away"]);
+    expect(d.store.queued(href("w1:p2"))).toEqual([]);
     // An address used again by another terminal must not be led to the lead.
-    expect(d.store.forwardOf(hc("t1"))).toBeUndefined();
+    expect(d.store.forwardOf(href("w1:p2"))).toBeUndefined();
   });
 
   test("a runtime that does not answer yet is waited for, and never read as every session gone", async () => {
-    const { w, d, resume } = setup("hc");
+    const { w, d, resume } = setup("herdr");
+    const real = w.exec;
+    let refused = 0;
+    w.exec = async (cmd, argv, options) =>
+      cmd === "herdr" && refused-- > 0 ? { code: 1, stdout: "", stderr: "no server" } : real(cmd, argv, options);
     await resume("/w");
-    const real = w.hc.exec;
-    let refused = 3;
-    Object.assign(w.hc, {
-      exec: (async (cmd, argv) =>
-        refused-- > 0 ? { code: 5, stdout: "", stderr: "no core" } : real(cmd, argv)) as typeof real,
-    });
-    w.hc.terminals.forEach((t) => (t.foreground = running));
-    expect((await resume())[0]).toBe("KEPT lead hc:t1");
+    for (const p of w.panes.values()) p.foreground = [running];
+    refused = 3;
+    expect((await resume())[0]).toBe("KEPT lead w1:p2");
     refused = Number.MAX_SAFE_INTEGER;
     expect((await resume()).slice(0, 4).map((line) => line.split(" ")[0])).toEqual(Array(4).fill("FAILED"));
-    expect(d.store.roles().lead).toEqual(hc("t1"));
+    expect(d.store.roles().lead).toEqual(href("w1:p2"));
     expect(existsSync(join(d.store.root, "up.lock"))).toBe(false);
   });
 
   test("roles opened by a plain up come back, and the output says their conversation did not", async () => {
-    const { d, resume, reboot } = setup("hc");
+    const { d, resume, reboot } = setup("herdr");
     await captureIo(() => main(["up", "--cwd", d.store.root], d));
     reboot();
     expect((await resume()).slice(0, 3)).toEqual([
-      "NEW-CONVERSATION lead hc:t5",
-      "NEW-CONVERSATION duty hc:t6",
-      "RESUMED duty-loop hc:t7",
+      "NEW-CONVERSATION lead w1:p6",
+      "NEW-CONVERSATION duty w1:p7",
+      "RESUMED duty-loop w1:p8",
     ]);
     expect(readFileSync(join(d.store.root, "up.json"), "utf8")).toContain('"lead"');
   });

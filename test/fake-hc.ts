@@ -88,12 +88,6 @@ export class FakeHc {
     this.next = this.terminals.size + 1;
   }
 
-  /** The hc server was stopped: nothing is left, and it counts from t1 again. */
-  restart(): void {
-    this.terminals.clear();
-    this.next = 1;
-  }
-
   readonly exec: Exec = async (cmd, argv) => {
     if (cmd === "ps")
       return this.knobs.ps === undefined ? { code: 1, stdout: "", stderr: "ps: no table\n" } : printed(this.knobs.ps);
@@ -180,8 +174,6 @@ export class FakeHc {
       return fail("status_mismatch", `${id} is ${t.status?.state ?? "unreported"}`);
     const text = args[args.length - 1] ?? "";
     this.sent.push({ id, text });
-    if (t.foreground && /^-?(?:ba|z)sh$/.test(t.foreground.name))
-      t.foreground = { name: "omo", argv: ["omo"], pid: 4242 };
     t.turn += 1;
     return ok({ status: t.status?.state ?? null, turn: t.turn, started: k.started === undefined ? true : k.started });
   }

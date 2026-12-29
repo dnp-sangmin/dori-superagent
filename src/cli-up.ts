@@ -45,14 +45,12 @@ export function roleSession(
       spec: { name: "dori", role, container: "workspace-root", cwd, env: {}, group: groupId(d.store.root) },
       command: agent("lead.md"),
     };
-  // On another runtime the lead's group names nothing: hc has this home's label, herdr picks the workspace itself.
-  const group =
-    opened.lead?.runtime === rt.kind ? opened.lead.group : rt.kind === "hc" ? groupId(d.store.root) : undefined;
+  const group = opened.lead?.group;
   const inGroup = group === undefined ? {} : { group };
   if (role === "duty")
     return { spec: { name: "duty", role, container: "tab", cwd, env, ...inGroup }, command: agent("duty.md") };
   const near = role === "duty-loop" ? opened.duty : opened["duty-loop"];
-  const place = near?.runtime === rt.kind ? { container: "split-below" as const, near } : { container: "tab" as const };
+  const place = near ? { container: "split-below" as const, near } : { container: "tab" as const };
   if (role === "duty-loop")
     return {
       spec: { name: "duty-loop", role, ...place, cwd, env, ...inGroup },
@@ -111,13 +109,14 @@ export async function underUpLock<T>(d: Deps, body: () => Promise<T>): Promise<T
 export async function up(d: Deps, cwd: string): Promise<void> {
   const rt = d.runtimes.default;
   const opened: Opened = {};
+  // First: a role can get the address that an earlier conversation has on record.
+  saveUpState(d, { cwd, sessions: {} });
   for (const role of ORDER) {
     const { spec, command } = roleSession(d, rt, role, cwd, opened);
     const ref = await openSession(rt, spec, command);
     d.store.setRole(role, ref);
     opened[role] = ref;
   }
-  saveUpState(d, { cwd, sessions: {} });
   console.log(upLine(d, rt.kind, opened));
 }
 

@@ -1,34 +1,37 @@
 import { describe, expect, test } from "bun:test";
 import { main } from "../src/cli.ts";
+import { href } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
-import { hc, idIn, running, setup } from "./up-resume-setup.ts";
+import { idIn, running, setup } from "./up-resume-setup.ts";
 import { runs } from "../src/up-look.ts";
 import { upResume } from "../src/up-resume.ts";
 
 const opts = { sleep: async () => {}, isDirectory: () => true };
 
 describe("dori up --resume, in doubt", () => {
-  test("hc counts from t1 again: a role that gets its old address back is up, with what waited for it", async () => {
-    const { w, d, resume, sent } = setup("hc");
+  test("herdr counts from the start again: a role that gets its old address back is up, with what waited for it", async () => {
+    const { w, d, resume, sent, reboot } = setup("herdr");
     await resume("/w");
     const id = idIn(sent()[0]);
-    w.hc.calls.length = 0;
-    d.store.enqueue(hc("t1"), { at: 1, from: "x", text: "waited" });
-    w.hc.restart();
+    w.calls.length = 0;
+    d.store.enqueue(href("w1:p2"), { at: 1, from: "x", text: "waited" });
+    reboot();
+    w.next = 1;
     expect((await resume()).slice(0, 4)).toEqual([
-      "RESUMED lead hc:t1",
-      "RESUMED duty hc:t2",
-      "RESUMED duty-loop hc:t3",
-      "RESUMED hourly-loop hc:t4",
+      "RESUMED lead w1:p2",
+      "RESUMED duty w1:p3",
+      "RESUMED duty-loop w1:p4",
+      "RESUMED hourly-loop w1:p5",
     ]);
     expect(idIn(sent()[0])).toBe(id);
-    expect(d.store.queued(hc("t1")).map((m) => m.text)).toEqual(["waited"]);
+    expect(d.store.queued(href("w1:p2")).map((m) => m.text)).toEqual(["waited"]);
   });
 
   test("a role does not take the address another role still has on record", async () => {
-    const { w, d, resume } = setup("hc");
+    const { w, d, resume, reboot } = setup("herdr");
     await resume("/w");
-    w.hc.restart();
+    reboot();
+    w.next = 1;
     let looks = 0;
     const done = await upResume(d, undefined, { ...opts, isDirectory: () => ++looks > 1 });
     expect(done.map(({ did }) => did).slice(0, 2)).toEqual(["failed", "failed"]);
@@ -36,10 +39,10 @@ describe("dori up --resume, in doubt", () => {
   });
 
   test("a session herdr put back beside the role is said, not kept", async () => {
-    const { w, d, resume, sent } = setup("hc");
+    const { w, d, resume, sent } = setup("herdr");
     await resume("/w");
     const id = idIn(sent()[0]);
-    for (const t of w.hc.terminals.values()) t.foreground = running;
+    for (const p of w.panes.values()) p.foreground = [running];
     w.commands = `/opt/omo --session /my work/2026-01-01T00-00-00-000Z_${id}.jsonl`;
     const [lead] = await upResume(d, undefined, opts);
     expect(lead).toMatchObject({ did: "failed", why: expect.stringContaining("in another pane as well") });
@@ -56,15 +59,28 @@ describe("dori up --resume, in doubt", () => {
   });
 
   test("a command that is in front for a moment and ends does not run", async () => {
-    const front = (name: string) => [{ name, argv: [name] }];
-    const probes = (...names: string[]) => ({
-      probe: async () => ({
-        status: "idle" as const,
-        shellInFront: false,
-        foreground: front(names.length > 1 ? (names.shift() ?? "") : (names[0] ?? "")),
-      }),
-    });
-    expect(await runs(probes("omo", "omo", "zsh"), hc("t1"), async () => {})).toBe(false);
-    expect(await runs(probes("zsh", "omo"), hc("t1"), async () => {})).toBe(true);
+    // One look after the other; the last one stays. "" cannot be read.
+    const ran = (...names: string[]) => {
+      const probe = async () => {
+        const name = (names.length > 1 ? names.shift() : names[0]) ?? "";
+        return { status: "idle" as const, shellInFront: false, foreground: name ? [{ name, argv: [name] }] : [] };
+      };
+      return runs({ probe }, href("w1:p2"), async () => {});
+    };
+    expect(await ran("omo", "omo", "zsh")).toBe(false);
+    expect(await ran("zsh", "omo")).toBe(true);
+    expect(await ran("zsh")).toBe(false);
+    expect(await ran("omo", "", "", "omo")).toBe(true);
+    expect(await ran("")).toBe(true);
+    const gone = async () => ({ status: "gone" as const, shellInFront: true });
+    expect(await runs({ probe: gone }, href("w1:p2"), async () => {})).toBe(false);
+  });
+
+  test("on hc nothing is opened, and it is said", async () => {
+    const { w, d } = setup("hc");
+    const done = await upResume(d, "/w", opts);
+    expect(done.map(({ did }) => did)).toEqual(Array(4).fill("left"));
+    expect(done[0]?.why).toBe("it lives in hc; --resume opens herdr roles only, so far");
+    expect(w.hc.calls).toEqual([]);
   });
 });

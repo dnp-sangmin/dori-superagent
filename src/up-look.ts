@@ -25,12 +25,16 @@ export const look = (rt: Pick<SessionRuntime, "probe">, ref: SessionRef): Promis
  * cannot open its session, is in front for a moment. A foreground that cannot be read says nothing against it.
  */
 export async function runs(rt: Pick<SessionRuntime, "probe">, ref: SessionRef, sleep: Sleep): Promise<boolean> {
-  for (let i = 0, seen = 0; ; i++) {
-    const { foreground = [] } = await look(rt, ref);
-    const inFront = foreground.length > 0 && !interactiveShellInFront(foreground);
-    if (inFront && ++seen > 12) return true;
-    if (!inFront && seen > 0) return false;
-    if (i >= 40 && !inFront) return foreground.length === 0;
+  for (let i = 0, seen = 0, shell = false; ; i++) {
+    const { status, foreground = [] } = await look(rt, ref);
+    if (status === "gone") return false;
+    if (foreground.length > 0) {
+      shell = interactiveShellInFront(foreground);
+      if (!shell) seen++;
+      if (shell && seen > 0) return false;
+    }
+    if (seen > 12) return true;
+    if (i >= 52) return !shell;
     await sleep(250);
   }
 }

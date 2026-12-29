@@ -5,7 +5,6 @@ import type { Deps } from "./harness.ts";
 import { drainForward, moveInbox } from "./migrate-inbox.ts";
 import { refFromText, refText } from "./refs.ts";
 import { interactiveShellInFront } from "./runtime/foreground.ts";
-import { groupId } from "./runtime/group.ts";
 import { reopenedSession } from "./runtime/herdr/reopened.ts";
 import { openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
@@ -43,12 +42,12 @@ const RUNS: Readonly<Record<Role, (argv: readonly string[]) => boolean>> = {
 /** What a role's terminal holds. `shell`: only a shell. `reopened`: this session, in the bare omo herdr put there. */
 type Held = "gone" | "role" | "shell" | "else" | { readonly reopened: string };
 async function heldBy(rt: SessionRuntime, ref: SessionRef, role: Role, sleep: Sleep): Promise<Held> {
-  // herdr answers before it has its panes back, and one shows a shell before what runs in it: there a look is not enough.
-  for (let i = ref.runtime === "herdr" ? SETTLE_S : 1; ; i--) {
+  // herdr answers before it has its panes back, and one shows a shell before what runs in it: a look is not enough.
+  for (let i = SETTLE_S; ; i--) {
     const { status, foreground } = await look(rt, ref);
     if (foreground?.some(({ argv }) => RUNS[role](argv))) return "role";
     const [reopened] = (foreground ?? []).flatMap(({ argv }) => reopenedSession(argv.join(" ")) ?? []);
-    if (ref.runtime === "herdr" && reopened) return { reopened };
+    if (reopened) return { reopened };
     if (i <= 1) {
       if (status === "gone") return "gone";
       return foreground?.length && interactiveShellInFront(foreground) ? "shell" : "else";
@@ -79,7 +78,11 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
   return await underUpLock(d, async () => {
     const main = d.runtimes.default;
     const used = new Set([main, ...Object.values(d.store.roles()).map((ref) => d.runtimes.for(ref))]);
-    const silent = new Map(await Promise.all([...used].map(async (rt) => [rt, await unreachable(rt, sleep)] as const)));
+    const silent = new Map(
+      await Promise.all(
+        [...used].filter((rt) => rt.kind === "herdr").map(async (rt) => [rt, await unreachable(rt, sleep)] as const),
+      ),
+    );
     const saved = upState(d);
     const cwd = given ?? saved?.cwd ?? process.cwd();
     const sessions = { ...saved?.sessions };
@@ -87,7 +90,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
 
     /** What waited for a role follows it to its new terminal; then its session belongs to that one alone. */
     const settleIn = async (role: Role, from: SessionRef | undefined, to: SessionRef): Promise<void> => {
-      // A runtime that was stopped counts its terminals from the start again: the role can be where it was.
+      // Without its session file herdr counts its panes from the start again: the role can be where it was.
       if (from && refText(from) !== refText(to)) {
         await moveInbox(d, from, to, { sleep });
         await drainForward(d, from, to, { sleep });
@@ -108,7 +111,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       ORDER.map((role) => {
         const ref = placeOf(role);
         const rt = ref && d.runtimes.for(ref);
-        if (!rt || silent.get(rt) !== undefined) return [role, undefined] as const;
+        if (!ref || rt?.kind !== "herdr" || silent.get(rt) !== undefined) return [role, undefined] as const;
         return [role, heldBy(rt, ref, role, sleep).catch((e: unknown) => new Error(reasonOf(e)))] as const;
       }),
     );
@@ -116,6 +119,10 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
     const bringUp = async (role: Role): Promise<RoleUp> => {
       const isAgent = role === "lead" || role === "duty";
       const old = placeOf(role);
+      // hc counts its terminals from the start again once it was stopped: whose terminal an address names is not known then.
+      const { kind } = old ? d.runtimes.for(old) : main;
+      if (kind !== "herdr")
+        return { role, ref: old, did: "left", why: `it lives in ${kind}; --resume opens herdr roles only, so far` };
       const [from, to] = sessions[role]?.refs ?? [];
       if (old && from !== undefined && to === refText(old)) {
         d.store.setRole(role, old);
@@ -130,11 +137,10 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       const reopened =
         old !== undefined && typeof held === "object" && held.reopened === mine?.id && mine.refs.includes(refText(old));
       // The role is not there any more: herdr puts a shell where it was.
-      const ended = held === "gone" || (held === "shell" && old?.runtime === "herdr");
+      const ended = held === "gone" || held === "shell";
       if (old && !ended && !reopened) {
         // A stored role ref has no group; a role opened beside this one needs it.
-        const group = old.runtime === "herdr" ? old.id.slice(0, old.id.indexOf(":")) : groupId(d.store.root);
-        opened[role] = { ...old, group: old.group ?? group };
+        opened[role] = { ...old, group: old.group ?? old.id.slice(0, old.id.indexOf(":")) };
         // herdr can put the old pane's agent back after the role was opened elsewhere.
         if (held === "role" && mine && (await bareHolders(d, mine.id)) > 0)
           throw new Error(`herdr put its session ${mine.id} back in another pane as well; close that one`);
@@ -160,8 +166,7 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       // Written before the agent opens under this id, so a run that is cut off still knows it.
       record(old);
       if (old && own && reopened) await endReopened(d, own, old, id, sleep);
-      // An omo host session is an agent, not a terminal a role's command can be started in.
-      const rt = own && own.kind !== "omo-host" ? own : main;
+      const rt = own ?? main;
       const { spec, command } = roleSession(
         d,
         rt,
@@ -172,6 +177,8 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         isAgent && goesOn && old ? `[RESTARTED] ${WENT_DOWN}` : undefined,
       );
       const ref = await openSession(rt, spec, command);
+      // A loop that a cut-off run left behind holds its lock: the next run has to know where it is.
+      if (!isAgent) d.store.setRole(role, ref);
       if (!(await runs(rt, ref, sleep))) {
         await rt.close(ref, "session");
         throw new Error("its command ended at once");
