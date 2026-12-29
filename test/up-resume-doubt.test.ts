@@ -32,10 +32,15 @@ describe("dori up --resume, in doubt", () => {
     await resume("/w");
     reboot();
     w.next = 1;
+    w.calls.length = 0;
     let looks = 0;
     const done = await upResume(d, undefined, { ...opts, isDirectory: () => ++looks > 1 });
     expect(done.map(({ did }) => did).slice(0, 2)).toEqual(["failed", "failed"]);
     expect(done[1]?.why).toContain("the address that the lead has on record");
+    // The pane was empty when it was closed.
+    const verbs = w.calls.filter(({ argv }) => argv.includes("w1:p2")).map(({ argv }) => argv[1]);
+    expect(verbs).toContain("close");
+    expect(verbs).not.toContain("run");
   });
 
   test("a session herdr put back beside the role is said, not kept", async () => {
@@ -65,15 +70,41 @@ describe("dori up --resume, in doubt", () => {
         const name = (names.length > 1 ? names.shift() : names[0]) ?? "";
         return { status: "idle" as const, shellInFront: false, foreground: name ? [{ name, argv: [name] }] : [] };
       };
-      return runs({ probe }, href("w1:p2"), async () => {});
+      return runs(
+        { probe },
+        href("w1:p2"),
+        (argv) => argv[0] === "omo",
+        async () => {},
+      );
     };
-    expect(await ran("omo", "omo", "zsh")).toBe(false);
-    expect(await ran("zsh", "omo")).toBe(true);
-    expect(await ran("zsh")).toBe(false);
-    expect(await ran("omo", "", "", "omo")).toBe(true);
-    expect(await ran("")).toBe(true);
+    expect(await ran("omo", "omo", "zsh")).toBe("ended");
+    expect(await ran("zsh", "omo")).toBe("runs");
+    expect(await ran("zsh")).toBe("ended");
+    expect(await ran("omo", "", "", "omo")).toBe("runs");
+    expect(await ran("")).toBe("runs");
     const gone = async () => ({ status: "gone" as const, shellInFront: true });
-    expect(await runs({ probe: gone }, href("w1:p2"), async () => {})).toBe(false);
+    expect(
+      await runs(
+        { probe: gone },
+        href("w1:p2"),
+        () => false,
+        async () => {},
+      ),
+    ).toBe("gone");
+    // A script that omo starts stands in front with it.
+    const both = [
+      ["omo", "-x"],
+      ["bash", "/x/hook.sh"],
+    ].map((argv) => ({ name: argv[0] ?? "", argv }));
+    const probe = async () => ({ status: "idle" as const, shellInFront: true, foreground: both });
+    expect(
+      await runs(
+        { probe },
+        href("w1:p2"),
+        (argv) => argv[1] === "-x",
+        async () => {},
+      ),
+    ).toBe("runs");
   });
 
   test("on hc nothing is opened, and it is said", async () => {

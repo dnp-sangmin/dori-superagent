@@ -107,6 +107,8 @@ export class World {
     if (cmd === "gh") return { stderr: "", ...this.gh(argv) };
     if (cmd === "git") return { stderr: "", ...this.git(argv) };
     if (cmd === "ps" && argv.at(-1) === "args=") return { code: 0, stdout: this.commands, stderr: "" };
+    if (cmd === "ps" && argv.includes("pid=,ppid=,command="))
+      return { code: 0, stdout: this.commands.replace(/^(?=.)/, "101 100 "), stderr: "" };
     if (cmd === "hc") return this.hc.exec(cmd, argv);
     if (cmd !== "herdr") return { stderr: "", ...this.reviewer(argv) };
     const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), stderr: "" });

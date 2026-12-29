@@ -34,21 +34,25 @@ export async function endReopened(
     return { code, out: stdout, err: stderr };
   };
   await turnOver(rt, ref, sleep);
-  // Looked at again after the wait: someone can have ended that omo and started another agent there.
-  const now = await rt.probe(ref);
-  const { foreground = [] } = now;
-  if (!foreground.some(({ argv }) => reopenedSession(argv.join(" ")) === id))
-    throw new Error("something else runs in its terminal by now");
-  const doing = busy(now);
-  if (doing) throw new Error(`the omo herdr reopened is ${doing}`);
+  /** The pid of that omo, still there and at rest: in the wait someone can have ended it and started another agent. */
+  const atRest = async (): Promise<number> => {
+    const now = await rt.probe(ref);
+    const pid = now.foreground?.find(({ argv }) => reopenedSession(argv.join(" ")) === id)?.pid;
+    if (pid === undefined) throw new Error("something else runs in its terminal by now");
+    const doing = busy(now);
+    if (doing) throw new Error(`the omo herdr reopened is ${doing}`);
+    return pid;
+  };
+  const pid = await atRest();
   const table = await readTable(run);
   if (typeof table === "string") throw new Error(`the processes cannot be read: ${table}`);
-  const agents = table.filter((p) => reopenedSession(p.cmd) === id);
-  for (const { pid, cmd } of agents) {
-    const job = jobUnder(table, pid, /--session (.*)\/[^/]*$/.exec(cmd.trim())?.[1] ?? "", id);
-    if (job) throw new Error(`the omo herdr reopened is running a command, pid ${job}`);
-  }
-  const ran = agents.flatMap((p) => [p, ...descendants(table, p.pid)]);
+  const agent = table.find((p) => p.pid === pid && reopenedSession(p.cmd) === id);
+  if (!agent) throw new Error("the omo herdr reopened has just ended");
+  const job = jobUnder(table, pid, /--session (.*)\/[^/]*$/.exec(agent.cmd.trim())?.[1] ?? "", id);
+  if (job) throw new Error(`the omo herdr reopened is running a command, pid ${job}`);
+  const ran = [agent, ...descendants(table, pid)];
+  // Right before the close, so that a turn which began meanwhile is not cut off.
+  if ((await atRest()) !== pid) throw new Error("something else runs in its terminal by now");
   await rt.close(ref, "session");
   // A closed omo takes a moment to end.
   for (let i = 0; (await holders(d, id)) > 0; i++) {

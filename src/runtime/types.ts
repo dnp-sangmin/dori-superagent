@@ -120,14 +120,17 @@ export const formatRef: (ref: SessionRef) => string = (ref) => `${ref.runtime}:$
 /**
  * create + start in one call (the root harness path). A start that fails closes the session create just made (scope
  * "session"), so no idle shell is left behind, and rethrows the start error; a close that fails too is one stderr line.
+ * `accept` throws when nothing is to be started in the new session.
  */
-export const openSession: (rt: SessionRuntime, spec: CreateSpec, command: string) => Promise<SessionRef> = async (
-  rt,
-  spec,
-  command,
-) => {
+export const openSession = async (
+  rt: SessionRuntime,
+  spec: CreateSpec,
+  command: string,
+  accept?: (ref: SessionRef) => void,
+): Promise<SessionRef> => {
   const ref = await rt.create(spec);
   try {
+    accept?.(ref);
     await rt.start(ref, command);
   } catch (e) {
     await rt.close(ref, "session").catch((closeError: unknown) => {

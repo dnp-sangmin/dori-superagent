@@ -22,19 +22,25 @@ export const look = (rt: Pick<SessionRuntime, "probe">, ref: SessionRef): Promis
 
 /**
  * Whether a started command runs, and still does after three seconds: a loop that finds its lock held, or an omo that
- * cannot open its session, is in front for a moment. A foreground that cannot be read says nothing against it.
+ * cannot open its session, is in front for a moment. A foreground that cannot be read says nothing against it, and a
+ * shell beside the command itself (`isIt`) is the command's own child.
  */
-export async function runs(rt: Pick<SessionRuntime, "probe">, ref: SessionRef, sleep: Sleep): Promise<boolean> {
+export async function runs(
+  rt: Pick<SessionRuntime, "probe">,
+  ref: SessionRef,
+  isIt: (argv: readonly string[]) => boolean,
+  sleep: Sleep,
+): Promise<"runs" | "ended" | "gone"> {
   for (let i = 0, seen = 0, shell = false; ; i++) {
     const { status, foreground = [] } = await look(rt, ref);
-    if (status === "gone") return false;
+    if (status === "gone") return "gone";
     if (foreground.length > 0) {
-      shell = interactiveShellInFront(foreground);
+      shell = !foreground.some(({ argv }) => isIt(argv)) && interactiveShellInFront(foreground);
       if (!shell) seen++;
-      if (shell && seen > 0) return false;
+      if (shell && seen > 0) return "ended";
     }
-    if (seen > 12) return true;
-    if (i >= 52) return !shell;
+    if (seen > 12) return "runs";
+    if (i >= 52) return shell ? "ended" : "runs";
     await sleep(250);
   }
 }

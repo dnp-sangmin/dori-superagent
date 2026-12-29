@@ -176,22 +176,22 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         isAgent ? id : undefined,
         isAgent && goesOn && old ? `[RESTARTED] ${WENT_DOWN}` : undefined,
       );
-      const ref = await openSession(rt, spec, command);
+      // On an address that another role has on record, this one would get what waits for the other.
+      const ref = await openSession(rt, spec, command, (made) => {
+        const other = Object.entries(d.store.roles()).find(
+          ([name, on]) => name !== role && refText(on) === refText(made),
+        );
+        if (other)
+          throw new Error(
+            `its new terminal ${refText(made)} has the address that the ${other[0]} has on record; run this again`,
+          );
+      });
       // A loop that a cut-off run left behind holds its lock: the next run has to know where it is.
       if (!isAgent) d.store.setRole(role, ref);
-      if (!(await runs(rt, ref, sleep))) {
-        await rt.close(ref, "session");
+      const now = await runs(rt, ref, RUNS[role], sleep);
+      if (now !== "runs") {
+        if (now === "ended") await rt.close(ref, "session");
         throw new Error("its command ended at once");
-      }
-      // Else this role would get what waits for the other one.
-      const other = ORDER.find(
-        (o) => o !== role && d.store.roles()[o] && refText(d.store.roles()[o] ?? ref) === refText(ref),
-      );
-      if (other) {
-        await rt.close(ref, "session");
-        throw new Error(
-          `its new terminal ${refText(ref)} has the address that the ${other} has on record; run this again`,
-        );
       }
       isOpen = true;
       record(old, ref);

@@ -36,7 +36,7 @@ export const herdrRestarted = async (session?: string, dir = "/s") => {
   const id = idIn(w.panes.get("w1:p2")?.ran[0]) ?? "";
   for (const pane of w.panes.values()) Object.assign(pane, { ran: [], foreground: [running] });
   const argv = ["/opt/omo", "--session", `${dir}/2026-01-01T00-00-00-000Z_${session ?? id}.jsonl`];
-  Object.assign(w.panes.get("w1:p2") ?? {}, { foreground: [{ name: "omo", argv, pid: 9 }] });
+  Object.assign(w.panes.get("w1:p2") ?? {}, { foreground: [{ name: "omo", argv, pid: 101 }] });
   Object.assign(w.panes.get("w1:p4") ?? {}, { foreground: "-bash" });
   let more = "";
   Object.defineProperty(w, "commands", { get: () => (w.panes.has("w1:p2") ? `${argv.join(" ")}\n${more}` : more) });
