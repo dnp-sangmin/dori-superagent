@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { oneLine } from "./one-line.ts";
 
 /** `seen`: messages already given, the latest last. */
 type WakeState = {
@@ -37,7 +38,7 @@ const waiting = (line: string): boolean => /^INBOUND (?:unread|dm|edit:dm) /.tes
  * lead as the owner's.
  */
 const believed = (name: string, line: string): string =>
-  line.startsWith("INBOUND ") && !/^(?:inbound.*|slack-rest)\.log$/.test(name)
+  /^\s*INBOUND\b/i.test(line) && !/^(?:inbound.*|slack-rest)\.log$/.test(name)
     ? `NOT_A_MESSAGE ${name}: ${line}`
     : line;
 
@@ -130,7 +131,8 @@ export class LeadWake {
       }
       next[name] = read.next;
       for (const raw of read.lines) {
-        const line = believed(name, raw);
+        // Folded where it was printed; again here, for a file that something else wrote.
+        const line = believed(name, oneLine(raw));
         const message = messageOf(line);
         if (message !== undefined && known.has(message)) continue;
         if (message !== undefined) known.add(message);

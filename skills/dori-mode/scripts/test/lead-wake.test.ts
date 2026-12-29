@@ -194,7 +194,7 @@ test("a second reader takes over: the first says so and ends", async () => {
         stdout: "pipe",
         stderr: "ignore",
       });
-    const ready = async (reader: { read(): Promise<{ value?: Uint8Array }> }) =>
+    const ready = async (reader: { read(): Promise<{ value?: Uint8Array | undefined }> }) =>
       expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("LEAD_WAKE_READY");
     const first = start();
     const said = first.stdout.getReader();

@@ -14,6 +14,7 @@ import { formatTelegramInbound } from "./messenger/telegram-line.ts";
 import { ThreadLedger } from "./messenger/thread-ledger.ts";
 import { realTimers } from "./messenger/typing.ts";
 import { transcribe, TranscriptionError } from "./messenger/voice.ts";
+import { say } from "./one-line.ts";
 import { realClock, run } from "./run.ts";
 
 /** Messenger errors are one line, never a stack. */
@@ -87,7 +88,7 @@ const presence: Command = async ({ key }) => {
       auth,
     );
     console.log("PRESENCE_READY slack");
-    await every(1, async () => console.log(`PRESENCE slack ${await p.hold()}`));
+    await every(1, async () => say(`PRESENCE slack ${await p.hold()}`));
   } else if (key === "discord") {
     const token = process.env["DORI_DISCORD_TOKEN"] ?? die("DORI_DISCORD_TOKEN is not set");
     discordPresence(
@@ -138,8 +139,8 @@ const telegramInbound = async (stateDir: string, minutes: number): Promise<void>
       ...(topicId !== undefined ? { topicId } : {}),
     },
     minutes,
-    (i) => console.log(formatTelegramInbound(i)),
-    (m) => console.log(`WARN ${m}`.slice(0, 300)),
+    (i) => say(formatTelegramInbound(i)),
+    (m) => say(`WARN ${m}`.slice(0, 300)),
   );
 };
 
@@ -152,7 +153,7 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
   const slack = new Slack(fetchHttp, realClock, auth, undefined, ledger);
   const told = new Set<string>();
   const warn = (message: string) => {
-    if (!told.has(message)) console.log(`WARN ${message}`.slice(0, 300));
+    if (!told.has(message)) say(`WARN ${message}`.slice(0, 300));
     told.add(message);
   };
   const self = await slackIdentity(slack, warn);
@@ -171,7 +172,7 @@ const inbound: Command = async ({ key, loopMinutes, config, opt }) => {
     };
     writeInbound(
       await pollSlackInbound(slack, ledger, { ...self, warn, afterPrint }),
-      (line) => console.log(line),
+      (line) => say(line),
       restTo ? (text) => appendFileSync(restTo, text) : undefined,
     );
     await mark();

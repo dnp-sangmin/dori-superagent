@@ -18,6 +18,7 @@ import {
 import { guardTick, sampleHost, sampleLoadMemory } from "./host-guard.ts";
 import { fetchHttp } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
+import { say } from "./one-line.ts";
 import { Reports } from "./reports.ts";
 import { canLaunch } from "./routing.ts";
 import { realClock, run } from "./run.ts";
@@ -119,17 +120,17 @@ export const opsCommands: Readonly<Record<string, Command>> = {
   boot,
   "verify-pr": verifyPrCommand,
   watch: async ({ deps }) => {
-    console.log("LANE_WATCH_READY");
+    say("LANE_WATCH_READY");
     for (;;) {
       for (const line of await watchTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN ${String(e).slice(0, 200)}`]))
-        console.log(line);
+        say(line);
       await Bun.sleep(30_000);
     }
   },
   freshness: async ({ loopMinutes, deps }) => {
     await every(loopMinutes(), async () => {
       for (const a of await freshnessTick(deps, process.env["HOME"] ?? ""))
-        console.log(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);
+        say(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);
     });
   },
   "dead-panes": async ({ loopMinutes, config }) => {
@@ -137,15 +138,15 @@ export const opsCommands: Readonly<Record<string, Command>> = {
     const paneState = newDeadPaneState();
     await every(loopMinutes(), async () => {
       for (const line of await deadPaneTick(run, config, seen, new Date().toISOString().slice(0, 13), paneState))
-        console.log(line);
+        say(line);
     });
   },
   guard: async ({ loopMinutes, config }) => {
     const state = { alerting: false };
     const minutes = loopMinutes();
-    console.log("HOST_GUARD_READY");
+    say("HOST_GUARD_READY");
     await every(minutes, async () => {
-      for (const line of guardTick(await sampleHost(run), config.guard, state)) console.log(line);
+      for (const line of guardTick(await sampleHost(run), config.guard, state)) say(line);
     });
   },
   heavy,

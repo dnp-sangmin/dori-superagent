@@ -2,6 +2,7 @@
 import type { DoriConfig } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import type { SlackAuth } from "./messenger/slack.ts";
+import { say } from "./one-line.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { runtimesOf } from "./run.ts";
 import { slackCookie, slackToken } from "./slack-token.ts";
@@ -37,7 +38,7 @@ export const envSlackToken = (): string | undefined => {
 
 export const every = async (minutes: number, tick: () => Promise<void>): Promise<void> => {
   for (;;) {
-    await tick().catch((e: unknown) => console.log(`WARN ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+    await tick().catch((e: unknown) => say(`WARN ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
     if (minutes <= 0) return;
     await Bun.sleep(minutes * 60_000);
   }

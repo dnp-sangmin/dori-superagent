@@ -214,6 +214,5 @@ export const watchTick = async (deps: FlowDeps): Promise<string[]> => {
     if (deps.clock.now() - Date.parse(claim.at) < windowMs(deps)) continue;
     out.push(await settle(deps, lane, claim.evidence));
   }
-  // The lead takes each line for one event: a line break in a lane's evidence or a tool's error would make up another.
-  return out.map((line) => line.replace(/\s*[\r\n]+\s*/g, " "));
+  return out;
 };
