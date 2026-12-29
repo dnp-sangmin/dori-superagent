@@ -17,11 +17,23 @@ export const quoted = (text: string): string =>
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
-/** Throws when the line cannot be written: console.log says nothing of a closed pipe or a full disk. */
-export const print = (line: string): void => {
-  const bytes = Buffer.from(`${oneLine(line)}\n`);
-  for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
+/** Lines through `write`, which returns how many bytes it took. A line it broke off in is ended before the next one. */
+export const lineWriter = (write: (bytes: Buffer, at: number) => number): ((line: string) => void) => {
+  let torn = false;
+  return (line) => {
+    const bytes = Buffer.from(`${torn ? "\n" : ""}${oneLine(line)}\n`);
+    let at = 0;
+    try {
+      while (at < bytes.length) at += write(bytes, at);
+      torn = false;
+    } catch (e) {
+      torn ||= at > 0;
+      throw e;
+    }
+  };
 };
+/** Throws when the line cannot be written: console.log says nothing of a closed pipe or a full disk. */
+export const print = lineWriter((bytes, at) => writeSync(1, bytes, at));
 
 /**
  * From here on whatever this process prints is one line: its own events, a runtime's error, a crash. A service writes both
@@ -35,10 +47,11 @@ export const foldOutput = (): void => {
   }
   // The runtimes write to the stream itself.
   for (const stream of [process.stdout, process.stderr]) {
-    const write = stream.write.bind(stream) as (text: string) => boolean;
-    stream.write = (part: string | Uint8Array): boolean => {
+    const write = stream.write.bind(stream) as (text: string, done?: () => void) => boolean;
+    stream.write = (part: string | Uint8Array, ...rest: unknown[]): boolean => {
       const text = typeof part === "string" ? part : Buffer.from(part).toString("utf8");
-      return write(text.endsWith("\n") ? `${oneLine(text.slice(0, -1))}\n` : oneLine(text));
+      const done = rest.find((x): x is () => void => typeof x === "function");
+      return write(text.endsWith("\n") ? `${oneLine(text.slice(0, -1))}\n` : oneLine(text), done);
     };
   }
   process.on("uncaughtException", crash);

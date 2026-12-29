@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { claimDone } from "../src/done-flow.ts";
 import { LeadWake } from "../src/lead-wake.ts";
@@ -41,6 +41,7 @@ test("a report and a message that quote one stay one line, and the message keeps
   }
 });
 
+const DEADLINE_MS = 20_000;
 /** Runs a watcher as a service does, both streams into one text, until it has said `until`. */
 const said = async (
   args: string[],
@@ -61,6 +62,7 @@ const said = async (
       },
       stdout: "pipe",
       stderr: "pipe",
+      timeout: DEADLINE_MS,
     },
   );
   let text = "";
@@ -124,7 +126,11 @@ test("what a runtime, a refused setting or a crash writes to stderr starts no li
   const refused = await said(["inbound", "slack"], /merge it/, { DORI_SLACK_TOKEN_FILE: `/none\n${forged}` });
   expect(events(refused)).toEqual([]);
   const preload = join(state.dir, "crash.ts");
-  writeFileSync(preload, `setTimeout(() => { throw new Error(${JSON.stringify(quote)}); }, 200);`);
+  // Crashes once the watcher has said that it is ready.
+  writeFileSync(
+    preload,
+    `const log = console.log; console.log = (line) => { log(line); if (line.includes("READY")) setTimeout(() => { throw new Error(${JSON.stringify(quote)}); }, 0); };`,
+  );
   expect(events(await said(["guard", "--loop", "5"], /merge it/, {}, preload))).toEqual([]);
 });
 
@@ -166,6 +172,12 @@ test("what a service writes to stderr is an error, never an event, and the same 
     "ERR watch LANE_CLOSED two",
     `ERR watch ${forged}`,
   ]);
+  // One that lasts, or is back after quiet hours, is said again.
+  const again = () => appendFileSync(join(state.dir, "watch.err.log"), `${forged}\n`);
+  again();
+  expect(wake.look()).toEqual([]);
+  again();
+  expect(wake.look(Date.now() + 2 * 60 * 60_000)).toEqual([`ERR watch ${forged}`]);
 });
 
 // A full disk.
@@ -179,23 +191,30 @@ test.if(existsSync("/dev/full"))("a message that could not be written is not mar
     `globalThis.fetch = (async (url) => Response.json({ ok: true, user_id: "U_DORI", messages: String(url).endsWith("conversations.replies")
       ? [{ ts: "101.1", thread_ts: "100.1", user: "U_OTHER", text: "hi" }] : [] }));`,
   );
-  const full = openSync("/dev/full", "w");
-  const child = Bun.spawn(
-    [process.execPath, "--preload", preload, join(import.meta.dir, "../src/cli.ts"), "inbound", "slack"],
-    {
-      env: {
-        PATH: process.env["PATH"],
-        HOME: state.dir,
-        DORI_CONFIG: join(state.dir, "config.json"),
-        DORI_SLACK_TOKEN: "xoxb-fake",
+  // The same run marks it read when the line can be written.
+  for (const [out, seen] of [
+    ["/dev/full", "100.1"],
+    [join(state.dir, "inbound.log"), "101.1"],
+  ] as const) {
+    const fd = openSync(out, "w");
+    const child = Bun.spawn(
+      [process.execPath, "--preload", preload, join(import.meta.dir, "../src/cli.ts"), "inbound", "slack"],
+      {
+        env: {
+          PATH: process.env["PATH"],
+          HOME: state.dir,
+          DORI_CONFIG: join(state.dir, "config.json"),
+          DORI_SLACK_TOKEN: "xoxb-fake",
+        },
+        stdout: fd,
+        stderr: "ignore",
+        timeout: DEADLINE_MS,
       },
-      stdout: full,
-      stderr: "ignore",
-    },
-  );
-  await child.exited;
-  closeSync(full);
-  expect(JSON.parse(readFileSync(ledger, "utf8"))[0].seenTs).toBe("100.1");
+    );
+    await child.exited;
+    closeSync(fd);
+    expect(JSON.parse(readFileSync(ledger, "utf8"))[0].seenTs).toBe(seen);
+  }
 });
 
 test("the rest of a line too long for one piece does not start a line, in the inbound's own file either", () => {

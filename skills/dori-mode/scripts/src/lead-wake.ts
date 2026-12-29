@@ -24,6 +24,7 @@ type WakeState = {
 /** A lead back after hours gets the backlog in pieces: whoever reads our output cuts a long burst short. */
 const CHUNK = 16 * 1024;
 const SEEN_MAX = 1_000;
+const SAME_ERROR_AGAIN_MS = 60 * 60_000;
 
 /** `dori inbound slack` killed between writing a message and marking it read writes it again after its restart. */
 const messageOf = (line: string): string | undefined => {
@@ -92,8 +93,8 @@ export class LeadWake {
   private readonly file: string;
   private readonly readerFile: string;
   private given: WakeState | undefined;
-  /** The last error of each file: a watcher that fails at every tick says the same one each time. */
-  private readonly errors = new Map<string, string>();
+  /** The last error of each file and when it was given: a watcher that fails at every tick says the same one each time. */
+  private readonly errors = new Map<string, { readonly line: string; readonly at: number }>();
   /** Files that could not be read at the last look, said once each. */
   private readonly unread = new Set<string>();
 
@@ -128,7 +129,7 @@ export class LeadWake {
    * The new lines; undefined once another reader took over. A look records what the look before it gave: a lead that
    * died in between gets those lines again, never not at all.
    */
-  look(): string[] | undefined {
+  look(now = Date.now()): string[] | undefined {
     if (readFileSync(this.readerFile, "utf8") !== this.me) return undefined;
     if (this.given) this.write(this.file, JSON.stringify(this.given));
     const { offsets, seen } = this.given ?? this.load();
@@ -152,8 +153,11 @@ export class LeadWake {
         // Folded where it was printed; again here, for a file that something else wrote.
         const error = /^(.*)\.err\.log$/.exec(name)?.[1];
         const line = error === undefined ? believed(name, oneLine(raw)) : `ERR ${error} ${oneLine(raw)}`;
-        if (error !== undefined && this.errors.get(name) === line) continue;
-        if (error !== undefined) this.errors.set(name, line);
+        if (error !== undefined) {
+          const last = this.errors.get(name);
+          if (last?.line === line && now - last.at < SAME_ERROR_AGAIN_MS) continue;
+          this.errors.set(name, { line, at: now });
+        }
         const message = messageOf(line);
         if (message !== undefined && known.has(message)) continue;
         if (message !== undefined) known.add(message);
