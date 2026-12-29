@@ -107,9 +107,12 @@ describe("dori lead-wake", () => {
   });
 
   test("one line longer than a piece does not block the file", () => {
-    write("a", "x".repeat(40_000), "after");
+    write("a", "가".repeat(13_000), "after");
     const wake = new LeadWake(state.dir);
-    expect([wake.look(), wake.look(), wake.look()].flat().join("")).toBe(`${"x".repeat(40_000)}after`);
+    const lines = [wake.look(), wake.look(), wake.look()]
+      .flat()
+      .map((line) => (line ?? "").replace("(continued) ", ""));
+    expect(lines.join("")).toBe(`${"가".repeat(13_000)}after`);
   });
 });
 
@@ -186,14 +189,18 @@ describe("the lead dies", () => {
 
 test("a second reader takes over: the first says so and ends", async () => {
   const state = withState();
+  const children: { kill(): void; exited: Promise<number> }[] = [];
   try {
     writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir }));
-    const start = () =>
-      Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "lead-wake"], {
+    const start = () => {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "lead-wake"], {
         env: { PATH: process.env["PATH"], HOME: state.dir, DORI_CONFIG: join(state.dir, "config.json") },
         stdout: "pipe",
         stderr: "ignore",
       });
+      children.push(child);
+      return child;
+    };
     const ready = async (reader: { read(): Promise<{ value?: Uint8Array | undefined }> }) =>
       expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("LEAD_WAKE_READY");
     const first = start();
@@ -203,9 +210,9 @@ test("a second reader takes over: the first says so and ends", async () => {
     await ready(second.stdout.getReader());
     expect(new TextDecoder().decode((await said.read()).value)).toStartWith("LEAD_WAKE_REPLACED");
     expect(await first.exited).toBe(0);
-    second.kill();
-    await second.exited;
   } finally {
+    for (const child of children) child.kill();
+    await Promise.all(children.map((child) => child.exited));
     state.done();
   }
 });

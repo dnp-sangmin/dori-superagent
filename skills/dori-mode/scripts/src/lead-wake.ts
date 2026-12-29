@@ -52,6 +52,14 @@ export function serviceNews(): (down: string) => string | undefined {
   };
 }
 
+/** How much of a full buffer to give so that no character is cut in two. */
+function wholeCharacters(buffer: Buffer): number {
+  let end = buffer.length;
+  while (end > 0 && ((buffer[end - 1] ?? 0) & 0xc0) === 0x80) end--;
+  if ((buffer[end - 1] ?? 0) >= 0xc0) end--;
+  return end || buffer.length;
+}
+
 /** The whole lines after `from`, at most one chunk of them, and where the next look starts. */
 function linesAfter(path: string, from: number): { lines: string[]; next: number } {
   const fd = openSync(path, "r");
@@ -60,8 +68,16 @@ function linesAfter(path: string, from: number): { lines: string[]; next: number
     const buffer = Buffer.alloc(CHUNK);
     const size = readSync(fd, buffer, 0, CHUNK, start);
     // The last line may still be being written. One longer than a chunk is given in parts, or it would block the file.
-    const end = size === CHUNK && buffer.lastIndexOf(10) < 0 ? size : buffer.subarray(0, size).lastIndexOf(10) + 1;
-    return { lines: buffer.toString("utf8", 0, end).split("\n").filter(Boolean), next: start + end };
+    const end =
+      size === CHUNK && buffer.lastIndexOf(10) < 0
+        ? wholeCharacters(buffer)
+        : buffer.subarray(0, size).lastIndexOf(10) + 1;
+    const [first = "", ...rest] = buffer.toString("utf8", 0, end).split("\n");
+    // The rest of a line given in parts is marked: whoever wrote that line chose what stands at the cut.
+    const before = Buffer.alloc(1, 10);
+    if (start > 0) readSync(fd, before, 0, 1, start - 1);
+    const continued = first !== "" && before[0] !== 10;
+    return { lines: [continued ? `(continued) ${first}` : first, ...rest].filter(Boolean), next: start + end };
   } finally {
     closeSync(fd);
   }

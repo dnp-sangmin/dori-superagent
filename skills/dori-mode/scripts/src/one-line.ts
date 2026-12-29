@@ -8,5 +8,13 @@ export const oneLine = (text: string): string =>
     // eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters to strip them
     .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g, "");
 
-/** How every watcher prints. */
+/** A message's text in quotes, exact: JSON leaves some of the characters oneLine folds as they are. */
+export const quoted = (text: string): string =>
+  JSON.stringify(text).replace(
+    /[\u007f-\u009f\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
+/** How every watcher prints. A service writes both streams to the file the lead reads. */
 export const say = (line: string): void => console.log(oneLine(line));
+export const complain = (line: string): void => console.error(oneLine(line));
