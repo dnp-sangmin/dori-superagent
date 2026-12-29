@@ -1,7 +1,7 @@
 import { MessengerError } from "./http.ts";
 import type { Slack } from "./slack.ts";
 import { fromOtherSlackIdentity, type SlackIdentity } from "./slack-identity.ts";
-import { type ThreadLedger, tsAfter } from "./thread-ledger.ts";
+import { type LedgerThread, type ThreadLedger, tsAfter } from "./thread-ledger.ts";
 
 export type Inbound = {
   readonly source: "threads-view" | "own-thread" | "unread";
@@ -93,6 +93,24 @@ export const writeInbound = (
   for (const i of split.rest) out(formatSlackInbound(i));
 };
 
+const allReplies = async (slack: Slack, t: LedgerThread): Promise<Msg[]> => {
+  const all: Msg[] = [];
+  let cursor = "";
+  do {
+    const page = (await slack.call("conversations.replies", {
+      channel: t.channel,
+      ts: t.rootTs,
+      oldest: t.seenTs,
+      inclusive: false,
+      limit: 50,
+      ...(cursor ? { cursor } : {}),
+    })) as { messages?: readonly Msg[]; response_metadata?: { next_cursor?: string } };
+    all.push(...(page.messages ?? []));
+    cursor = page.response_metadata?.next_cursor ?? "";
+  } while (cursor);
+  return all;
+};
+
 export const pollSlackInbound = async (
   slack: Slack,
   ledger: ThreadLedger,
@@ -129,15 +147,9 @@ export const pollSlackInbound = async (
   }
 
   for (const t of await ledger.list()) {
-    const r = (await slack.call("conversations.replies", {
-      channel: t.channel,
-      ts: t.rootTs,
-      oldest: t.seenTs,
-      inclusive: false,
-      limit: 50,
-    })) as { messages?: readonly Msg[] };
     let newest = t.seenTs;
-    for (const m of r.messages ?? []) {
+    // Every page before the place moves: Slack may give the newest page first.
+    for (const m of await allReplies(slack, t)) {
       if (!m.ts || !tsAfter(m.ts, t.seenTs)) continue;
       if (tsAfter(m.ts, newest)) newest = m.ts;
       if (fromOthers(m))
