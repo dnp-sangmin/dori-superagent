@@ -104,7 +104,9 @@ export const openLane = async (
     // ended: it would take them for finished.
     const stopped = ran.length > 0 ? `; ${await stopLeftovers(deps.run, ran)}` : "";
     const { tab: _tab, ...latest } = await current(deps, found);
-    const note = `reopened in ${formatRef(ref)}${stopped}`;
+    // Read as late as can be: a question or a pause may have come since the plan.
+    const silent = waitsFor(config, latest, cwd, found.session);
+    const note = `reopened in ${formatRef(ref)}${stopped}${silent ? `; not told to go on: ${silent}` : ""}`;
     await registry.write({
       ...latest,
       ...sessionFields(ref),
@@ -115,9 +117,7 @@ export const openLane = async (
     const command = config.agentCommand.filter(
       (part, i, all) => !part.includes("{prompt}") && !(part === "--" && all[i + 1]?.includes("{prompt}")),
     );
-    // Read as late as can be: a question or a pause may have come since the plan.
-    const silent = waitsFor(config, latest, cwd, found.session);
-    const word = silent === undefined ? ["--", firstWord(latest)] : [];
+    const word = silent === undefined ? ["--", firstWord(config, latest)] : [];
     const argv = [...fill(command, { model }), "--session", found.session, ...word];
     await runtime.start(ref, argv.map(quoteForPane).join(" "));
     return { ref, silent };
