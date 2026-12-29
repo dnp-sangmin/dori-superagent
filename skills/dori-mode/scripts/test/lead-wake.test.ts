@@ -150,11 +150,9 @@ describe("the lead dies", () => {
       await lead.exited;
       const late = 'INBOUND unread D1 - 9.1 U1 "late"';
       appendFileSync(join(state.dir, "wake", "inbound.log"), `${late}\n`);
-      // The stream ends when the command and its pipe have ended.
-      let rest = "";
-      for (let part = await out.read(); !part.done; part = await out.read())
-        rest += new TextDecoder().decode(part.value);
-      expect(rest).toBe("");
+      // The stream ends when the command and its pipe have ended. A look under way at the kill may still print the line
+      // into it; that look is never recorded, so the next lead gets the line all the same.
+      while (!(await out.read()).done);
       expect(new LeadWake(join(state.dir, "wake")).look()).toEqual([late]);
     } finally {
       state.done();
