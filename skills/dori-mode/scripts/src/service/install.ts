@@ -174,7 +174,8 @@ export async function install(all: readonly Service[], h: Host): Promise<string[
   const fresh = [...new Set([...changed, ...pending(h).filter((f) => names.includes(f))])];
   await refuseFromInside(h, [...new Set([...fresh, ...gone].map((f) => f.replace(SUFFIX[h.target], "")))]);
   // Neither system makes the folder of a log file; without it the service does not start.
-  for (const file of services.flatMap((s) => [s.out, s.err])) if (file) mkdirSync(dirname(file), { recursive: true });
+  for (const file of services.flatMap((s) => [s.out, s.err]))
+    if (file) mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   mkdirSync(h.dir, { recursive: true });
   if (fresh.length > 0) writeFileSync(pendingFile(h), `${fresh.join("\n")}\n`);
   // A service that started by itself and is now started by a timer would go on running, and block the timer's start.

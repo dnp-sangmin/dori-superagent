@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -30,6 +31,15 @@ const messageOf = (line: string): string | undefined => {
 };
 /** A person waits on these; they come before what else the same look found. */
 const waiting = (line: string): boolean => /^INBOUND (?:unread|dm|edit:dm) /.test(line);
+
+/**
+ * Only the inbound writes messages. Another watcher repeats what lanes and tools say, and a line of that must not reach the
+ * lead as the owner's.
+ */
+const believed = (name: string, line: string): string =>
+  line.startsWith("INBOUND ") && !/^(?:inbound.*|slack-rest)\.log$/.test(name)
+    ? `NOT_A_MESSAGE ${name}: ${line}`
+    : line;
 
 /** Says which services are down only when that changes. */
 export function serviceNews(): (down: string) => string | undefined {
@@ -65,9 +75,13 @@ export class LeadWake {
   private readonly file: string;
   private readonly readerFile: string;
   private given: WakeState | undefined;
+  /** Files that could not be read at the last look, said once each. */
+  private readonly unread = new Set<string>();
 
   constructor(private readonly dir: string) {
-    mkdirSync(dir, { recursive: true });
+    // What people write is in these files.
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
     this.file = join(dir, "lead.json");
     this.readerFile = join(dir, "lead.reader");
     // The newest reader takes over: two would each give a part of the lines.
@@ -104,14 +118,24 @@ export class LeadWake {
     const found: string[] = [];
     for (const name of readdirSync(this.dir).sort()) {
       if (!name.endsWith(".log")) continue;
-      const read = linesAfter(join(this.dir, name), offsets[name] ?? 0);
+      let read: { lines: string[]; next: number };
+      try {
+        read = linesAfter(join(this.dir, name), offsets[name] ?? 0);
+        this.unread.delete(name);
+      } catch (e) {
+        // One bad file must not silence the others.
+        if (!this.unread.has(name)) found.push(`WARN ${name}: ${e instanceof Error ? e.message : String(e)}`);
+        this.unread.add(name);
+        continue;
+      }
       next[name] = read.next;
-      for (const line of read.lines) {
+      for (const raw of read.lines) {
+        const line = believed(name, raw);
         const message = messageOf(line);
         if (message !== undefined && known.has(message)) continue;
         if (message !== undefined) known.add(message);
-        // The inbound says that a DM is unread at every poll until it is read. Once in a look is enough.
-        if (message === undefined && waiting(line) && found.includes(line)) continue;
+        // A DM is said to be unread at every poll until it is read, and an outage at every tick. Once in a look is enough.
+        if (message === undefined && (waiting(line) || line.startsWith("WARN ")) && found.includes(line)) continue;
         found.push(line);
       }
     }
