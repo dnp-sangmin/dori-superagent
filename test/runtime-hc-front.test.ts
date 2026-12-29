@@ -97,7 +97,7 @@ describe("hc foreground missing: the OS process table must show the agent in fro
   });
 
   test("a foreground hc names still decides: its shell is refused whatever ps shows", async () => {
-    const { fake, rt } = rig({ t1: terminal({ foreground: { name: "zsh", argv: ["-zsh"], pid: 900 } }) });
+    const { fake, rt } = rig({ t1: terminal({ pid: ROOT, foreground: { name: "zsh", argv: ["-zsh"], pid: ROOT } }) });
     fake.knobs.ps = table("  900   900   950 ttys010  -zsh", "  950   950   950 ttys010  /usr/local/bin/omo");
     expect(await rt.deliver(T1, "x")).toEqual({ kind: "no-agent" });
     expect(fake.sent).toEqual([]);

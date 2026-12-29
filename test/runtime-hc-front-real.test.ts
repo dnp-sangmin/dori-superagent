@@ -11,17 +11,20 @@ const FRONT = `sh -c "${CHILD}"; :`;
 test("the group in front is found among real processes, and on Linux without a table of the whole machine", async () => {
   let said = "";
   const up = Promise.withResolvers<void>();
-  const root = Bun.spawn(["bash", "--norc", "--noprofile", "-m", "-c", `sleep 600 & sh -c '${FRONT}'; :`], {
-    env: process.env,
-    terminal: {
-      cols: 80,
-      rows: 24,
-      data: (_, data) => {
-        said += new TextDecoder().decode(data);
-        if (said.includes("up")) up.resolve();
+  const root = Bun.spawn(
+    ["bash", "--norc", "--noprofile", "-m", "-c", `sleep 600 & echo job $!; sh -c '${FRONT}'; :`],
+    {
+      env: process.env,
+      terminal: {
+        cols: 80,
+        rows: 24,
+        data: (_, data) => {
+          said += new TextDecoder().decode(data);
+          if (said.includes("up")) up.resolve();
+        },
       },
     },
-  });
+  );
   const asked: string[] = [];
   try {
     await up.promise;
@@ -34,6 +37,9 @@ test("the group in front is found among real processes, and on Linux without a t
     expect(group?.processes.some((p) => p.pid === group.pgid)).toBe(true);
     expect(asked).toEqual(process.platform === "linux" ? [] : ["ps"]);
   } finally {
+    // It leads a group of its own, so the end of the terminal does not reach it.
+    const job = Number(/job (\d+)/.exec(said)?.[1]);
+    if (job) process.kill(job, "SIGKILL");
     root.terminal?.close();
     root.kill("SIGKILL");
     await root.exited;

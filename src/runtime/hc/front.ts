@@ -66,16 +66,15 @@ const childrenOf = (pid: number): number[] => {
 };
 
 /**
- * The rows of one terminal on Linux: the root, what descends from it, and the leader of the foreground group. Every
+ * The rows of one terminal on Linux: the root, the leader of the foreground group, and what descends from them. Every
  * `ps` there reads all processes of the machine, even when asked for one, so a look at each lane would cost the
  * square of the lanes. Undefined where `/proc` does not show the root or its `children`: `ps` is asked then.
  */
 const procRows = (rootPid: number): readonly Row[] | undefined => {
   const root = procRow(rootPid);
   if (root === undefined || proc(`${rootPid}/task/${rootPid}/children`) === undefined) return undefined;
-  const pids = new Set([rootPid]);
+  const pids = new Set([rootPid, root.tpgid]);
   for (const pid of pids) for (const child of childrenOf(pid)) pids.add(child);
-  pids.add(root.tpgid);
   return [...pids].flatMap((pid) => procRow(pid) ?? []);
 };
 
