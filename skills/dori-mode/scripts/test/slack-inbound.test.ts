@@ -211,3 +211,27 @@ test("the thread ledger survives a restart: a new process still watches threads 
   const fresh = new ThreadLedger(join(state.dir, "restart.json"));
   expect((await fresh.list()).map((t) => `${t.channel}:${t.rootTs}`)).toEqual([`C4:${root}`]);
 });
+
+test("a threads view that shows only the newest unread reply hides none of the Dori's own thread, and repeats none", async () => {
+  const { w, slack, ledger } = setup("short-view");
+  const root = await slack.post("C_VIEW", "starting");
+  const said = ["2000.1", "2001.1", "2002.1"].map((ts) => ({ ts, thread_ts: root.ts, user: "U_OWNER", text: ts }));
+  w.replies[`C_VIEW:${root.ts}`]?.push(...said);
+  // Slack goes on to show it until somebody opens the thread.
+  w.view = [
+    { root_msg: { ts: root.ts, channel: "C_VIEW" }, unread_replies: said.slice(-1) },
+    {
+      root_msg: { ts: "50.1", channel: "C_OTHER" },
+      unread_replies: [{ ts: "51.1", thread_ts: "50.1", user: "U_OWNER", text: "not the Dori's thread" }],
+    },
+  ];
+  const poll = async () =>
+    (await pollSlackInbound(slack, ledger, { selfUserId: SELF })).map((i) => `${i.source} ${i.channel} ${i.ts}`);
+  expect(await poll()).toEqual([
+    "threads-view C_OTHER 51.1",
+    "own-thread C_VIEW 2000.1",
+    "own-thread C_VIEW 2001.1",
+    "own-thread C_VIEW 2002.1",
+  ]);
+  expect((await poll()).filter((line) => line.includes("C_VIEW"))).toEqual([]);
+});

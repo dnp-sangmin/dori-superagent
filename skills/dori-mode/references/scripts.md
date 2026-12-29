@@ -175,7 +175,7 @@ Keeps the account shown as online until stopped.
 For bot-token inbound, `users:read` is recommended for full self-app exclusion through `bots.info`; see `setup.md`. A missing scope prints one startup warning and inbound continues excluding its own user and bot IDs. App ID exclusion applies when the lookup succeeds.
 
 Prints `INBOUND <source> <channel> <thread> <ts> <user> <text>`. It reads from three places, each message once:
-- `threads-view`: unread replies in threads the account follows (Slack's own Threads view);
+- `threads-view`: unread replies in threads the account follows and the Dori has not posted in (Slack's own Threads view);
 - `own-thread`: new replies in any thread the Dori posted in, tagged or not;
 - `unread`: DMs, group DMs and channels with unread mentions.
 
