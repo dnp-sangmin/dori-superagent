@@ -7,6 +7,9 @@ import type { LedgerThread } from "./messenger/thread-ledger.ts";
 /** What one machine hands the next: the right itself, and how far every followed thread was read. */
 export type Handover = { readonly to: string; readonly epoch: number; readonly threads: readonly LedgerThread[] };
 
+export const CHANGED =
+  "the right was changed by another command meanwhile: `dori right` on both machines says who answers now";
+
 export const threadPlaces = (stateDir: string): LedgerThread[] => {
   const path = join(stateDir, "slack-threads.json");
   try {

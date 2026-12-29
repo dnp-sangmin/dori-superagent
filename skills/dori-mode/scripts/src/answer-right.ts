@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { replaceDurably } from "./durable-file.ts";
 import { defaultFlock, type Flock } from "./heavy-lock.ts";
-import { type Handover, threadPlaces } from "./handover.ts";
+import { CHANGED, type Handover, threadPlaces } from "./handover.ts";
 import { AnswerRightError } from "./messenger/http.ts";
 import type { Clock } from "./run.ts";
 
@@ -156,20 +156,19 @@ export class AnswerRight {
       throw new AnswerRightError("this machine does not hold the right");
     threadPlaces(this.stateDir); // unreadable places are found while this machine still answers
     if (now.holder === this.machine) await this.stopAnswering(now, to, settled, waitMs);
-    // Every post that was under way is over once this lock is free.
-    return this.locked("write", LOCK_EX, () => ({
-      to,
-      epoch: this.state().epoch,
-      threads: threadPlaces(this.stateDir),
-    }));
+    // Every post under way is over once this lock is free. In those minutes `take --alone` may have run here.
+    return this.locked("write", LOCK_EX, () => {
+      const now = this.state();
+      if (now.holder !== null || now.to !== to) throw new AnswerRightError(CHANGED);
+      return { to, epoch: now.epoch, threads: threadPlaces(this.stateDir) };
+    });
   }
 
   private async stopAnswering(from: State, to: string, settled: Settled, waitMs: number): Promise<void> {
     let mine = from;
     const change = async (next: State) => {
       mine = await this.update((now) => {
-        if (JSON.stringify(now) !== JSON.stringify(mine))
-          throw new AnswerRightError("the right was changed by another command meanwhile; this one wrote nothing");
+        if (JSON.stringify(now) !== JSON.stringify(mine)) throw new AnswerRightError(CHANGED);
         return next;
       });
     };
@@ -235,9 +234,12 @@ export class AnswerRight {
    * Returns the machine the right was given to before: the file from here still works there, until `drop` runs on it.
    */
   async takeAlone(): Promise<string | undefined> {
-    const { to } = this.state();
-    await this.update(({ epoch }) => ({ holder: this.machine, epoch: this.later(epoch) }));
-    return to;
+    let given: string | undefined;
+    await this.update(({ epoch, to }) => {
+      given = to;
+      return { holder: this.machine, epoch: this.later(epoch) };
+    });
+    return given;
   }
 
   /** Stops answering here, with nobody to answer instead: for a machine that comes back after its right was taken. */
