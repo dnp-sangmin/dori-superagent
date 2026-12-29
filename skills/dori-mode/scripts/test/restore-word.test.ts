@@ -37,6 +37,12 @@ const KINDS: Readonly<Record<string, Kind>> = {
   "done by its report": { reports: ["done"], words: 0 },
   "seen as stalled": { reports: ["stalled"], words: 1 },
   "with a milestone after its question": { reports: ["question", "milestone"], words: 1 },
+  "with a question from before its refused claim": {
+    over: { ...refused, objection: { ...refused.objection, at: "2026-01-01T11:59:30.000Z" } },
+    reports: ["question"],
+    words: 1,
+  },
+  "with a damaged goal record": { goal: "torn", words: 0 },
   "with a damaged journal": { torn: true, words: 0 },
   paused: { over: { status: "paused" }, words: 0 },
   "paused without a confirmation": { goal: "paused", words: 0 },
@@ -58,7 +64,10 @@ const setUp = async ({ over, reports = [], goal, torn }: Kind) => {
   if (!goal) return;
   const dir = join(sessionDirFor(w.deps().config.sessionsDir, "/repo"), "extensions", "goal");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${sid(1)}.json`), JSON.stringify({ version: 1, goal: { status: goal } }));
+  writeFileSync(
+    join(dir, `${sid(1)}.json`),
+    goal === "torn" ? "{" : JSON.stringify({ version: 1, goal: { status: goal } }),
+  );
 };
 const PANES = {
   "whose pane is gone": [],
@@ -72,6 +81,7 @@ for (const [name, kind] of Object.entries(KINDS))
       await setUp(kind);
       const d = herdr(w, [...panes]);
       for (let i = 0; i < 3; i++) await restoreLanes(d, { paused: true });
+      expect(starts(w)).toHaveLength(place === "that is alive" ? 0 : 1);
       expect(starts(w).filter((line) => line.includes("[LEAD]"))).toHaveLength(words);
     });
   }
@@ -103,4 +113,19 @@ test("a question asked after the plan was made keeps the word back, and the reco
   const why = "not told to go on: its last report is question";
   expect((await restoreLanes({ ...d, run })).lines).toEqual([`OPENED lane-1 herdr:w1:p51, ${why}`]);
   expect((await d.registry.read("lane-1"))?.history?.at(-1)?.note).toBe(`reopened in herdr:w1:p51; ${why}`);
+});
+
+test("a start that fails says why, not what was typed", async () => {
+  await setUp({ words: 1 });
+  const d = herdr(w, []);
+  const run: typeof d.run = async (argv, opts) =>
+    argv[2] === "run" ? { code: 1, out: "", err: "pane_busy" } : d.run(argv, opts);
+  expect((await restoreLanes({ ...d, run })).lines[0]).toBe("LEFT lane-1: pane_busy");
+});
+
+test("a refused lane with mcp in its key is still taken for its own agent", async () => {
+  await w.register(lane(1, { ...refused, key: "fix-mcp-auth" }));
+  const d = herdr(w, []);
+  await restoreLanes(d);
+  expect((await restoreLanes(d)).lines).toEqual(["LIVE fix-mcp-auth herdr:w1:p51"]);
 });

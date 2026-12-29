@@ -104,7 +104,7 @@ const goalStatus = (sessionsDir: string, cwd: string, id: string): unknown => {
   try {
     return (JSON.parse(record) as { goal?: { status?: unknown } | null }).goal?.status;
   } catch {
-    return undefined; // a record caught mid-write reads as no goal here; the next check reads it again
+    return "unreadable"; // caught mid-write, or torn by a power cut
   }
 };
 
@@ -114,6 +114,8 @@ export const laneGoalActive = (sessionsDir: string, cwd: string, key: string, si
   return id !== undefined && goalStatus(sessionsDir, cwd, id) === "active";
 };
 
-/** True when the goal of session `id` is paused, also where no pause got into the registry. */
-export const goalPaused = (sessionsDir: string, cwd: string, id: string): boolean =>
-  goalStatus(sessionsDir, cwd, id) === "paused";
+/** Why the goal of session `id` keeps it waiting: it is paused, also where no pause got into the registry, or in doubt. */
+export const goalHolds = (sessionsDir: string, cwd: string, id: string): string | undefined => {
+  const status = goalStatus(sessionsDir, cwd, id);
+  return status === "paused" ? "its goal is paused" : status === "unreadable" ? "its goal cannot be read" : undefined;
+};

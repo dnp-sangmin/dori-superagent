@@ -61,7 +61,7 @@ export const resolveSession = async (
   const rootPid = await rootPidOf(ref, deps);
   // The root itself is a candidate: an agent run directly as the session's program has no shell above it.
   const candidates = rootPid ? [...table.filter((p) => p.pid === rootPid), ...descendants(table, rootPid)] : [];
-  const agent = candidates.find((p) => AGENT.test(p.cmd) && !/\bmcp\b/.test(p.cmd));
+  const agent = candidates.find((p) => AGENT.test(p.cmd) && !/\bmcp\b/.test(p.cmd.split(" -- ")[0] ?? ""));
   if (!agent) return { id: "", via: "none" };
   const argv = agent.cmd.split(/\s+/);
   const flagAt = argv.indexOf("--session");

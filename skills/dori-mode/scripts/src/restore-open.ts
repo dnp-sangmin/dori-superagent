@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { ToolError } from "../../../../src/runtime/exec.ts";
 import { jobUnder } from "../../../../src/runtime/herdr/jobs.ts";
 import { busy, turnOver } from "../../../../src/runtime/herdr/reopened.ts";
 import { ALL_PS_ARGV, descendants, type Proc, stopLeftovers } from "../../../../src/runtime/processes.ts";
@@ -17,7 +18,13 @@ import { laneLaunchEnv } from "./slack-token.ts";
 const POLL_MS = 2_000;
 const TRIES = 15;
 
-export const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** The runtime's own word for a failed call: the message would carry the whole command, with the text in it. */
+export const reasonOf = (e: unknown): string =>
+  e instanceof ToolError
+    ? (e.result.stderr || e.result.stdout).trim() || `exit ${e.result.code}`
+    : e instanceof Error
+      ? e.message
+      : String(e);
 
 /** The lane as it is now: a batch can come minutes after the plan, and a close or a pause in between holds. */
 const current = async ({ registry }: FlowDeps, { lane, ref }: Found): Promise<Lane> => {

@@ -2,7 +2,7 @@
 import { join, resolve } from "node:path";
 
 import { WENT_DOWN } from "../../../../src/went-down.ts";
-import { goalPaused } from "./goal-record.ts";
+import { goalHolds } from "./goal-record.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { ReportError, Reports } from "./reports.ts";
 
@@ -15,7 +15,8 @@ export const waitsFor = (
 ): string | undefined => {
   const status = statusOf(lane);
   if (status !== "working" && status !== "not-done") return `it is ${status}`;
-  if (goalPaused(sessionsDir, cwd, session)) return "its goal is paused";
+  const goal = goalHolds(sessionsDir, cwd, session);
+  if (goal) return goal;
   let progress: ReturnType<Reports["read"]>;
   try {
     progress = new Reports(stateDir).read(lane.key);
@@ -25,8 +26,10 @@ export const waitsFor = (
     throw e;
   }
   if (!progress || progress.state === "running" || progress.state === "stalled") return undefined;
-  // A refused claim is the answer to a done report.
-  if (progress.state === "done" && status === "not-done") return undefined;
+  // A refused claim is the answer to a done report, and is newer than a question that was asked before the claim.
+  const asked = Date.parse(progress.lastReport?.at ?? "");
+  if (status === "not-done" && (progress.state === "done" || asked < Date.parse(lane.objection?.at ?? "")))
+    return undefined;
   return `its last report is ${progress.lastReport?.kind ?? progress.state}`;
 };
 
