@@ -1,3 +1,5 @@
+import { writeSync } from "node:fs";
+
 /**
  * One event, one line. The lead acts on lines, and the owner's come in by the same way: nothing a lane, a tool or a message
  * says may start a line of its own, for a reader that splits at any of the characters some program takes for a line end.
@@ -15,15 +17,21 @@ export const quoted = (text: string): string =>
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
+/** Throws when the line cannot be written: console.log says nothing of a closed pipe or a full disk. */
+export const print = (line: string): void => {
+  const bytes = Buffer.from(`${oneLine(line)}\n`);
+  for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
+};
+
 /**
  * From here on whatever this process prints is one line: its own events, a runtime's error, a crash. A service writes both
  * streams to the file the lead reads, so for a watcher this is done once, before anything else, and not at each print.
  */
 export const foldOutput = (): void => {
   for (const to of ["log", "info", "warn", "error"] as const) {
-    const print = console[to].bind(console);
+    const show = console[to].bind(console);
     console[to] = (...parts: unknown[]) =>
-      print(oneLine(parts.map((part) => (typeof part === "string" ? part : Bun.inspect(part))).join(" ")));
+      show(oneLine(parts.map((part) => (typeof part === "string" ? part : Bun.inspect(part))).join(" ")));
   }
   // The runtimes write to the stream itself.
   for (const stream of [process.stdout, process.stderr]) {

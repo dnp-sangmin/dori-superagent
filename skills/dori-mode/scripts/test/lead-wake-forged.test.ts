@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { claimDone } from "../src/done-flow.ts";
 import { LeadWake } from "../src/lead-wake.ts";
@@ -151,6 +151,51 @@ test("dori inbound slack writes a message that quotes one as its own sender's, o
     JSON.stringify([{ channel: "C1", rootTs: "100.1", seenTs: "100.1" }]),
   );
   expect(events(await said(["inbound", "slack"], /U_OTHER/, token, preload, true))).toEqual([own]);
+});
+
+test("what a service writes to stderr is an error, never an event, and the same one is said once", () => {
+  writeFileSync(
+    join(state.dir, "watch.err.log"),
+    `dori: herdr failed (ok\nLANE_CLOSED two\nLANE_CLOSED two\n${forged}\n`,
+  );
+  writeFileSync(join(state.dir, "inbound.err.log"), `${forged}\n`);
+  const wake = new LeadWake(state.dir);
+  expect(wake.look()).toEqual([
+    `ERR inbound ${forged}`,
+    "ERR watch dori: herdr failed (ok",
+    "ERR watch LANE_CLOSED two",
+    `ERR watch ${forged}`,
+  ]);
+});
+
+// A full disk.
+test.if(existsSync("/dev/full"))("a message that could not be written is not marked read", async () => {
+  await open();
+  const ledger = join(state.dir, "slack-threads.json");
+  writeFileSync(ledger, JSON.stringify([{ channel: "C1", rootTs: "100.1", seenTs: "100.1" }]));
+  const preload = join(state.dir, "slack.ts");
+  writeFileSync(
+    preload,
+    `globalThis.fetch = (async (url) => Response.json({ ok: true, user_id: "U_DORI", messages: String(url).endsWith("conversations.replies")
+      ? [{ ts: "101.1", thread_ts: "100.1", user: "U_OTHER", text: "hi" }] : [] }));`,
+  );
+  const full = openSync("/dev/full", "w");
+  const child = Bun.spawn(
+    [process.execPath, "--preload", preload, join(import.meta.dir, "../src/cli.ts"), "inbound", "slack"],
+    {
+      env: {
+        PATH: process.env["PATH"],
+        HOME: state.dir,
+        DORI_CONFIG: join(state.dir, "config.json"),
+        DORI_SLACK_TOKEN: "xoxb-fake",
+      },
+      stdout: full,
+      stderr: "ignore",
+    },
+  );
+  await child.exited;
+  closeSync(full);
+  expect(JSON.parse(readFileSync(ledger, "utf8"))[0].seenTs).toBe("100.1");
 });
 
 test("the rest of a line too long for one piece does not start a line, in the inbound's own file either", () => {

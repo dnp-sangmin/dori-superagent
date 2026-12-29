@@ -1,9 +1,8 @@
-import { writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Command } from "./cli-context.ts";
 import { servicesDown } from "./cli-service.ts";
 import { LeadWake, serviceNews } from "./lead-wake.ts";
-import { oneLine } from "./one-line.ts";
+import { print } from "./one-line.ts";
 import { run } from "./run.ts";
 
 const SHELL = /^-?(?:sh|ash|bash|dash|zsh|ksh|fish|busybox)$/;
@@ -32,12 +31,6 @@ const alive = (pid: number): boolean => {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
 };
-
-/** console.log says nothing when the reader of a pipe is gone; this throws, and the lines stay unread. */
-function print(line: string): void {
-  const bytes = Buffer.from(`${oneLine(line)}\n`);
-  for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
-}
 
 const CHECK_SERVICES_EVERY = 60;
 

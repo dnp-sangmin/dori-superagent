@@ -92,6 +92,8 @@ export class LeadWake {
   private readonly file: string;
   private readonly readerFile: string;
   private given: WakeState | undefined;
+  /** The last error of each file: a watcher that fails at every tick says the same one each time. */
+  private readonly errors = new Map<string, string>();
   /** Files that could not be read at the last look, said once each. */
   private readonly unread = new Set<string>();
 
@@ -148,7 +150,10 @@ export class LeadWake {
       next[name] = read.next;
       for (const raw of read.lines) {
         // Folded where it was printed; again here, for a file that something else wrote.
-        const line = believed(name, oneLine(raw));
+        const error = /^(.*)\.err\.log$/.exec(name)?.[1];
+        const line = error === undefined ? believed(name, oneLine(raw)) : `ERR ${error} ${oneLine(raw)}`;
+        if (error !== undefined && this.errors.get(name) === line) continue;
+        if (error !== undefined) this.errors.set(name, line);
         const message = messageOf(line);
         if (message !== undefined && known.has(message)) continue;
         if (message !== undefined) known.add(message);
