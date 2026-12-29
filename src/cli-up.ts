@@ -78,7 +78,10 @@ export type AgentSession = { readonly id: string; readonly cwd: string };
  */
 export type UpState = {
   readonly cwd: string;
-  readonly sessions: Partial<Record<Role, AgentSession & { readonly refs: readonly string[] }>>;
+  /** `unopened`: the id was written down for a start that has not succeeded yet. */
+  readonly sessions: Partial<
+    Record<Role, AgentSession & { readonly refs: readonly string[]; readonly unopened?: true }>
+  >;
 };
 const upFile = (d: Deps): string => join(d.store.root, "up.json");
 export const upState = (d: Deps): UpState | undefined =>

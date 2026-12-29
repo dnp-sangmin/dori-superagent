@@ -88,6 +88,12 @@ export class FakeHc {
     this.next = this.terminals.size + 1;
   }
 
+  /** The hc server was stopped: nothing is left, and it counts from t1 again. */
+  restart(): void {
+    this.terminals.clear();
+    this.next = 1;
+  }
+
   readonly exec: Exec = async (cmd, argv) => {
     if (cmd === "ps")
       return this.knobs.ps === undefined ? { code: 1, stdout: "", stderr: "ps: no table\n" } : printed(this.knobs.ps);

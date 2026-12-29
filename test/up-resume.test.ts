@@ -101,11 +101,13 @@ describe("dori up --resume", () => {
 
   test("herdr answers before it has its panes back: a role is not opened beside the one that comes back", async () => {
     let looks = 0;
+    // Filled once the roles are up; the pause is also called while they come up.
+    const back: (() => void)[] = [];
     const { w, resume } = setup("herdr", async () => {
-      if (++looks === 5) for (const [id, pane] of kept) w.panes.set(id, { ...pane, foreground: [running] });
+      if (++looks === 5) for (const put of back) put();
     });
     await resume("/w");
-    const kept = [...w.panes];
+    for (const [id, pane] of w.panes) back.push(() => w.panes.set(id, { ...pane, foreground: [running] }));
     w.panes.clear();
     looks = 0;
     expect((await resume()).slice(0, 4)).toEqual([

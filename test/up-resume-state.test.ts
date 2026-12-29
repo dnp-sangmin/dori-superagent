@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
@@ -6,7 +6,8 @@ import { acquire, release } from "../src/loop-lock.ts";
 import { href } from "./fake.ts";
 import { captureIo } from "./inbox-setup.ts";
 import { hc, idIn, running, setup } from "./up-resume-setup.ts";
-import { answersIn, printRoles, upResume } from "../src/up-resume.ts";
+import { answersIn } from "../src/up-look.ts";
+import { printRoles, upResume } from "../src/up-resume.ts";
 
 describe("dori up --resume: whose session, whose pane", () => {
   test("a role that something else moved since does not get the old conversation back", async () => {
@@ -152,7 +153,12 @@ describe("dori up --resume: whose session, whose pane", () => {
     await expect(run()).rejects.toThrow("another dori up runs in this home");
     expect(d.store.roles()).toEqual({});
     if ("nonce" in held) release(d, held.nonce, lock);
-    expect((await run()).out).toContain("OPENED lead hc:t1");
+    const sleep = spyOn(Bun, "sleep").mockResolvedValue(undefined);
+    try {
+      expect((await run()).out).toContain("OPENED lead hc:t1");
+    } finally {
+      sleep.mockRestore();
+    }
     expect(JSON.parse(readFileSync(join(d.store.root, "up.json"), "utf8")).cwd).toBe(d.store.root);
   });
 

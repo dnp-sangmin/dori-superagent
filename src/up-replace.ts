@@ -1,15 +1,22 @@
 import type { Deps } from "./harness.ts";
+import { refText } from "./refs.ts";
 import { jobUnder } from "./runtime/herdr/jobs.ts";
 import { busy, reopenedSession, turnOver } from "./runtime/herdr/reopened.ts";
 import { descendants, readTable, stopLeftovers } from "./runtime/processes.ts";
 import type { SessionRef, SessionRuntime } from "./runtime/types.ts";
 
-/** How many processes hold this session anywhere on the machine: two agents would write one conversation. */
-export async function holders(d: Deps, id: string): Promise<number> {
+const commandLines = async (d: Deps, id: string): Promise<string[]> => {
   const { code, stdout } = await d.exec("ps", ["-A", "-ww", "-o", "args="]).catch(() => ({ code: 127, stdout: "" }));
   if (code !== 0) throw new Error(`the process table cannot be read, so an agent may still run its session ${id}`);
-  return stdout.split("\n").filter((args) => new RegExp(`--session(?:-id)?[ =]\\S*${id}`).test(args)).length;
-}
+  return stdout.split("\n");
+};
+/** How many processes hold this session anywhere on the machine: two agents would write one conversation. */
+export const holders = async (d: Deps, id: string): Promise<number> =>
+  // The path of a session file can hold spaces.
+  (await commandLines(d, id)).filter((args) => new RegExp(`--session(?:-id)?[ =].*${id}`).test(args)).length;
+/** Those of them that herdr put back itself. */
+export const bareHolders = async (d: Deps, id: string): Promise<number> =>
+  (await commandLines(d, id)).filter((args) => reopenedSession(args) === id).length;
 
 /**
  * Ends the bare omo that herdr put back in `ref` with session `id`, between two turns, and what it started: two agents
@@ -49,5 +56,6 @@ export async function endReopened(
     await sleep(1_000);
   }
   // What it started outlives it, and the role starts its monitors again.
-  await stopLeftovers(run, ran);
+  const receipt = await stopLeftovers(run, ran);
+  if (/not checked|incomplete/.test(receipt)) console.error(`dori: ${refText(ref)}: ${receipt}`);
 }

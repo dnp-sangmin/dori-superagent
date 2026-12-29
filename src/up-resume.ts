@@ -7,32 +7,15 @@ import { refFromText, refText } from "./refs.ts";
 import { interactiveShellInFront } from "./runtime/foreground.ts";
 import { groupId } from "./runtime/group.ts";
 import { reopenedSession } from "./runtime/herdr/reopened.ts";
-import { openSession, type Probe, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
+import { openSession, type SessionRef, type SessionRuntime } from "./runtime/types.ts";
 import type { Role } from "./store-types.ts";
-import { endReopened, holders } from "./up-replace.ts";
+import { bareHolders, endReopened, holders } from "./up-replace.ts";
+import { ANSWER_MS, answersIn, look, runs, type Sleep } from "./up-look.ts";
 import { WENT_DOWN } from "./went-down.ts";
 
 const RUNTIME_WAIT_S = 60;
 const SETTLE_S = 15;
-/** How long a runtime gets for one answer: a call that hangs would keep every other role down, and the lock held. */
-const ANSWER_MS = 10_000;
-
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-export async function answersIn<T>(ms: number, call: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1_000} s`)), ms);
-  });
-  try {
-    return await Promise.race([call, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-type Sleep = (ms: number) => Promise<void>;
-const look = (rt: SessionRuntime, ref: SessionRef): Promise<Probe> => answersIn(ANSWER_MS, rt.probe(ref));
 
 /** Right after a boot the runtime may not answer yet. Why it still does not after a minute, or undefined once it does. */
 async function unreachable(rt: SessionRuntime, sleep: Sleep): Promise<string | undefined> {
@@ -74,16 +57,6 @@ async function heldBy(rt: SessionRuntime, ref: SessionRef, role: Role, sleep: Sl
   }
 }
 
-/** Whether a started command runs. A foreground that cannot be read says nothing against it. */
-async function runs(rt: SessionRuntime, ref: SessionRef, sleep: Sleep): Promise<boolean> {
-  for (let i = 0; ; i++) {
-    const { foreground = [] } = await look(rt, ref);
-    if (foreground.length > 0 && !interactiveShellInFront(foreground)) return true;
-    if (i >= 40) return foreground.length === 0;
-    await sleep(250);
-  }
-}
-
 /** `new-conversation`: the role is back, its session was not known. `left` and `failed` say why. */
 export type RoleUp = {
   readonly role: Role;
@@ -94,8 +67,9 @@ export type RoleUp = {
 export type UpResumeOptions = { readonly sleep?: Sleep; readonly isDirectory?: (path: string) => boolean };
 
 /**
- * Opens only the roles whose terminal is gone, or holds what herdr put there after a restart, so it can run at every boot and again at any time. The lead and duty get a
- * recorded session id, so they come back in their own conversation; what waited for them moves to the new session.
+ * Opens only the roles whose terminal is gone, or holds what herdr put there after a restart, so it can run at every
+ * boot and again at any time. The lead and duty get a recorded session id, so they come back in their own conversation;
+ * what waited for them moves to the new session.
  */
 export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = {}): Promise<readonly RoleUp[]> {
   const {
@@ -113,7 +87,8 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
 
     /** What waited for a role follows it to its new terminal; then its session belongs to that one alone. */
     const settleIn = async (role: Role, from: SessionRef | undefined, to: SessionRef): Promise<void> => {
-      if (from) {
+      // A runtime that was stopped counts its terminals from the start again: the role can be where it was.
+      if (from && refText(from) !== refText(to)) {
         await moveInbox(d, from, to, { sleep });
         await drainForward(d, from, to, { sleep });
       }
@@ -160,6 +135,9 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         // A stored role ref has no group; a role opened beside this one needs it.
         const group = old.runtime === "herdr" ? old.id.slice(0, old.id.indexOf(":")) : groupId(d.store.root);
         opened[role] = { ...old, group: old.group ?? group };
+        // herdr can put the old pane's agent back after the role was opened elsewhere.
+        if (held === "role" && mine && (await bareHolders(d, mine.id)) > 0)
+          throw new Error(`herdr put its session ${mine.id} back in another pane as well; close that one`);
         if (held === "role") return { role, ref: old, did: "kept" };
         return { role, ref: old, did: "left", why: "its terminal does not show the role; close it and run this again" };
       }
@@ -171,8 +149,12 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
       if (known && (await holders(d, known.id)) > (reopened ? 1 : 0))
         throw new Error(`an agent runs its session ${known.id} in another terminal; close that one`);
       const id = known?.id ?? randomUUID();
+      // An id that was written down for a start that then failed has no conversation yet.
+      const goesOn = known !== undefined && known.unopened !== true;
+      let isOpen = false;
       const record = (...refs: (SessionRef | undefined)[]): void => {
-        if (isAgent) sessions[role] = { id, cwd: at, refs: refs.flatMap((ref) => (ref ? [refText(ref)] : [])) };
+        const places = [...new Set(refs.flatMap((ref) => (ref ? [refText(ref)] : [])))];
+        if (isAgent) sessions[role] = { id, cwd: at, refs: places, ...(goesOn || isOpen ? {} : { unopened: true }) };
         saveUpState(d, { cwd, sessions });
       };
       // Written before the agent opens under this id, so a run that is cut off still knows it.
@@ -187,18 +169,29 @@ export async function upResume(d: Deps, given?: string, opts: UpResumeOptions = 
         at,
         opened,
         isAgent ? id : undefined,
-        isAgent && known && old ? `[RESTARTED] ${WENT_DOWN}` : undefined,
+        isAgent && goesOn && old ? `[RESTARTED] ${WENT_DOWN}` : undefined,
       );
       const ref = await openSession(rt, spec, command);
       if (!(await runs(rt, ref, sleep))) {
         await rt.close(ref, "session");
         throw new Error("its command ended at once");
       }
+      // Else this role would get what waits for the other one.
+      const other = ORDER.find(
+        (o) => o !== role && d.store.roles()[o] && refText(d.store.roles()[o] ?? ref) === refText(ref),
+      );
+      if (other) {
+        await rt.close(ref, "session");
+        throw new Error(
+          `its new terminal ${refText(ref)} has the address that the ${other} has on record; run this again`,
+        );
+      }
+      isOpen = true;
       record(old, ref);
       d.store.setRole(role, ref);
       await settleIn(role, old, ref);
       opened[role] = ref;
-      return { role, ref, did: !old ? "opened" : isAgent && !known ? "new-conversation" : "resumed" };
+      return { role, ref, did: !old ? "opened" : isAgent && !goesOn ? "new-conversation" : "resumed" };
     };
     const done: RoleUp[] = [];
     // One role that fails does not keep the others down.
