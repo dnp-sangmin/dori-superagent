@@ -64,6 +64,8 @@ export function systemdFiles(s: Service, table: string, limited = false): Record
       "OOMPolicy=continue",
       // These two hold or start what outlives them: the terminal server, the lead.
       ...(limited && !s.handsOver && !s.keepChildren ? [`Slice=${WORK_SLICE}`] : []),
+      // A job goes before a lane when the whole machine runs out; a service that is kept alive holds little.
+      ...(limited && job && !s.keepChildren ? ["OOMScoreAdjust=600"] : []),
       ...(s.handsOver ? ["ExitType=cgroup"] : []),
       ...(s.keepChildren ? ["KillMode=process"] : []),
       ...(s.cwd === undefined ? [] : [`WorkingDirectory=${path(s.cwd)}`]),

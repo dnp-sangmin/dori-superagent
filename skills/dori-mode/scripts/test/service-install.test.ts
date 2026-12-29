@@ -74,6 +74,12 @@ describe("systemd", () => {
     calls = [];
     await install(both, { ...host, limited: true });
     expect(inSlice().sort()).toEqual(["w.service", "weekly.service"]);
+    const score = (f: string) => /^OOMScoreAdjust=(\d+)$/m.exec(readFileSync(join(host.dir, f), "utf8"))?.[1];
+    expect([score("weekly.service"), score("w.service"), score("herdr.service")]).toEqual([
+      "600",
+      undefined,
+      undefined,
+    ]);
     const limit = calls.indexOf("systemctl --user set-property dori-work.slice MemoryMax=10% MemorySwapMax=0");
     expect(limit).toBeGreaterThanOrEqual(0);
     expect(limit).toBeLessThan(calls.findIndex((c) => c.includes("restart")));

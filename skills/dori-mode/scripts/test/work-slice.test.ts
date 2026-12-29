@@ -43,50 +43,48 @@ test("without systemd it runs and says so; a limit systemd refuses stops it", as
   await expect(refused.prefix(lead)).rejects.toThrow("cannot limit dori-work.slice: no bus");
 });
 
+// Run in one of the two slices, the command is held already and nothing is asked.
+const outside =
+  process.platform === "linux" && !/\/dori-(?:lanes|work)\.slice\//.test(readFileSync("/proc/self/cgroup", "utf8"));
 // A docker or CI machine has no user manager, so the two programs are stand-ins that write down what they were asked.
-test.if(process.platform === "linux")(
-  "dori heavy uses it only with lane limits, and never for the work of a lane",
-  async () => {
-    const state = withState();
-    try {
-      const log = join(state.dir, "log");
-      const program = (name: string, body: string): void => {
-        writeFileSync(join(state.dir, name), `#!/bin/sh\necho "${name} $*" >> ${log}\n${body}\n`);
-        chmodSync(join(state.dir, name), 0o755);
-      };
-      program("systemd-run", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"');
-      program("systemctl", "");
-      const lane = { key: "one", sessionRef: { runtime: "hc", id: "t7" }, openedAt: new Date(0).toISOString() };
-      const heavy = async (config: object, env: Record<string, string> = {}): Promise<string> => {
-        writeFileSync(log, "");
-        writeFileSync(
-          join(state.dir, "config.json"),
-          JSON.stringify({ stateDir: state.dir, runtime: "hc", ...config }),
-        );
-        const child = Bun.spawn(
-          [process.execPath, join(import.meta.dir, "../src/cli.ts"), "heavy", "job", "--", "echo", "it ran"],
-          {
-            env: {
-              HOME: state.dir,
-              PATH: [state.dir, process.env["PATH"]].join(delimiter),
-              DORI_CONFIG: join(state.dir, "config.json"),
-              DORI_TELEMETRY: "0",
-              ...env,
-            },
-            stderr: "ignore",
+test.if(outside)("dori heavy uses it only with lane limits, and never for the work of a lane", async () => {
+  const state = withState();
+  try {
+    const log = join(state.dir, "log");
+    const program = (name: string, body: string): void => {
+      writeFileSync(join(state.dir, name), `#!/bin/sh\necho "${name} $*" >> ${log}\n${body}\n`);
+      chmodSync(join(state.dir, name), 0o755);
+    };
+    program("systemd-run", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"');
+    program("systemctl", "");
+    const lane = { key: "one", sessionRef: { runtime: "hc", id: "t7" }, openedAt: new Date(0).toISOString() };
+    const heavy = async (config: object, env: Record<string, string> = {}): Promise<string> => {
+      writeFileSync(log, "");
+      writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, runtime: "hc", ...config }));
+      const child = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "../src/cli.ts"), "heavy", "job", "--", "echo", "it ran"],
+        {
+          env: {
+            HOME: state.dir,
+            PATH: [state.dir, process.env["PATH"]].join(delimiter),
+            DORI_CONFIG: join(state.dir, "config.json"),
+            DORI_TELEMETRY: "0",
+            ...env,
           },
-        );
-        expect(await new Response(child.stdout).text()).toBe("it ran\n");
-        return readFileSync(log, "utf8");
-      };
-      const laneScope = { memoryMaxGb: 1, cpuWeight: 100 };
-      expect(await heavy({})).toBe("");
-      expect(await heavy({ laneScope, laneRuntime: "omo-host" })).toBe("");
-      expect(await heavy({ laneScope })).toMatch(/--slice=dori-work\.slice .* echo it ran\n$/);
-      await Bun.write(join(state.dir, "lanes", "one.json"), JSON.stringify(lane));
-      expect(await heavy({ laneScope }, { HC_TERMINAL_ID: "t7" })).toBe("");
-    } finally {
-      state.done();
-    }
-  },
-);
+          stderr: "ignore",
+        },
+      );
+      expect(await new Response(child.stdout).text()).toBe("it ran\n");
+      return readFileSync(log, "utf8");
+    };
+    const laneScope = { memoryMaxGb: 1, cpuWeight: 100 };
+    expect(await heavy({})).toBe("");
+    expect(await heavy({ laneScope, laneRuntime: "omo-host" })).toBe("");
+    await Bun.write(join(state.dir, "lanes", "broken.json"), "{");
+    expect(await heavy({ laneScope })).toMatch(/--slice=dori-work\.slice .* echo it ran\n$/);
+    await Bun.write(join(state.dir, "lanes", "one.json"), JSON.stringify(lane));
+    expect(await heavy({ laneScope }, { HC_TERMINAL_ID: "t7" })).toBe("");
+  } finally {
+    state.done();
+  }
+});

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { bootCheck, envSlackCheck } from "./boot.ts";
 import { type Command, die, every, slackAuth } from "./cli-context.ts";
 import { deadPaneTick, newDeadPaneState } from "./dead-panes.ts";
-import { watchTick } from "./done-flow.ts";
+import { type FlowDeps, watchTick } from "./done-flow.ts";
 import { freshnessTick } from "./freshness.ts";
 import {
   acquireSlot,
@@ -19,12 +19,13 @@ import {
 import { guardTick, sampleHost, sampleLoadMemory } from "./host-guard.ts";
 import { fetchHttp } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
+import { sameSession, statusOf } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import { canLaunch } from "./routing.ts";
 import { realClock, run, runtimesOf } from "./run.ts";
 import { syncRegistry } from "./sync.ts";
 import { formatVerifyPr, verifyPr } from "./verify-pr.ts";
-import { workIsLimited, workPrefix } from "./work-slice.ts";
+import { WORK_SLICE, workIsLimited, workPrefix } from "./work-slice.ts";
 import { Worklog } from "./worklog.ts";
 
 const sync: Command = async ({ values, deps }) => {
@@ -66,6 +67,13 @@ const verifyPrCommand: Command = async ({ key, positionals, opt, config }) => {
   process.exit(result.ok ? 0 : 2);
 };
 
+/** Whether an open lane's session runs this. A lane file nobody can read must not stop every heavy job. */
+const inLane = async (deps: FlowDeps): Promise<boolean> => {
+  const self = runtimesOf(deps).selfAny(process.env);
+  const { lanes } = await deps.registry.scan();
+  return self !== undefined && lanes.some((l) => statusOf(l) !== "closed" && sameSession(l.sessionRef, self));
+};
+
 const heavy: Command = async ({ rest, config, deps: flow }) => {
   const deps: SlotDeps = {
     dir: `${config.stateDir}/heavy`,
@@ -105,11 +113,13 @@ const heavy: Command = async ({ rest, config, deps: flow }) => {
   if (!label || label === "--" || !cmd.length) die("usage: dori heavy <label> -- <command ...> | dori heavy --status");
   // Before the wait, so a limit that cannot be set is said at once. A lane's work is the lane's, with a slice or without.
   const prefix =
-    process.platform === "linux" &&
-    workIsLimited(config) &&
-    !(await flow.registry.bySession(runtimesOf(flow).selfAny(process.env)))
+    process.platform === "linux" && workIsLimited(config) && !(await inLane(flow))
       ? await workPrefix(run, readFileSync("/proc/self/cgroup", "utf8"), deps.log)
       : [];
+  if (prefix.length > 0)
+    deps.log(
+      `HEAVY_LIMIT ${label} at most ${(totalmem() / 10 / 1024 ** 3).toFixed(1)} GB: not run in a lane (${WORK_SLICE})`,
+    );
   const slot = await acquireSlot(deps, label ?? "");
   try {
     const child = Bun.spawn([...prefix, ...cmd], { stdout: "inherit", stderr: "inherit", stdin: "inherit" });

@@ -83,7 +83,7 @@ export const sessionFields = (ref: SessionRef): Pick<Lane, "sessionRef" | "pane"
   ...(ref.container ? { tab: ref.container } : {}),
 });
 
-const sameSession = (a: SessionRef | undefined, b: SessionRef): boolean =>
+export const sameSession = (a: SessionRef | undefined, b: SessionRef): boolean =>
   a !== undefined && a.runtime === b.runtime && a.id === b.id;
 
 export const statusOf = (lane: Lane): LaneStatus => (lane.closedAt ? "closed" : (lane.status ?? "working"));
