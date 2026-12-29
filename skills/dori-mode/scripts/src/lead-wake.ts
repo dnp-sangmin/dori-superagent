@@ -28,7 +28,8 @@ const SAME_ERROR_AGAIN_MS = 60 * 60_000;
 
 /** `dori inbound slack` killed between writing a message and marking it read writes it again after its restart. */
 const messageOf = (line: string): string | undefined => {
-  const [, channel, ts] = /^INBOUND \S+ (\S+) \S+ (\d+\.\d+) /.exec(line) ?? [];
+  // Only a whole line: one that broke off on a full disk is written again, and must not stand for the message.
+  const [, channel, ts] = /^INBOUND \S+ (\S+) \S+ (\d+\.\d+) \S+ "(?:[^"\\]|\\.)*"(?: |$)/.exec(line) ?? [];
   return channel && ts && `${channel}:${ts}`;
 };
 /** A person waits on these; they come before what else the same look found. */
@@ -93,8 +94,8 @@ export class LeadWake {
   private readonly file: string;
   private readonly readerFile: string;
   private given: WakeState | undefined;
-  /** The last error of each file and when it was given: a watcher that fails at every tick says the same one each time. */
-  private readonly errors = new Map<string, { readonly line: string; readonly at: number }>();
+  /** When each error and warning was given: a watcher that fails at every tick says the same one each time. */
+  private readonly told = new Map<string, number>();
   /** Files that could not be read at the last look, said once each. */
   private readonly unread = new Set<string>();
 
@@ -125,6 +126,13 @@ export class LeadWake {
     renameSync(`${file}.${this.me}.tmp`, file);
   }
 
+  private toldLately(what: string, now: number): boolean {
+    for (const [key, at] of this.told) if (now - at >= SAME_ERROR_AGAIN_MS) this.told.delete(key);
+    if (this.told.has(what)) return true;
+    this.told.set(what, now);
+    return false;
+  }
+
   /**
    * The new lines; undefined once another reader took over. A look records what the look before it gave: a lead that
    * died in between gets those lines again, never not at all.
@@ -153,16 +161,12 @@ export class LeadWake {
         // Folded where it was printed; again here, for a file that something else wrote.
         const error = /^(.*)\.err\.log$/.exec(name)?.[1];
         const line = error === undefined ? believed(name, oneLine(raw)) : `ERR ${error} ${oneLine(raw)}`;
-        if (error !== undefined) {
-          const last = this.errors.get(name);
-          if (last?.line === line && now - last.at < SAME_ERROR_AGAIN_MS) continue;
-          this.errors.set(name, { line, at: now });
-        }
+        if ((error !== undefined || line.startsWith("WARN ")) && this.toldLately(`${name} ${line}`, now)) continue;
         const message = messageOf(line);
         if (message !== undefined && known.has(message)) continue;
         if (message !== undefined) known.add(message);
-        // A DM is said to be unread at every poll until it is read, and an outage at every tick. Once in a look is enough.
-        if (message === undefined && (waiting(line) || line.startsWith("WARN ")) && found.includes(line)) continue;
+        // A DM is said to be unread at every poll until it is read. Once in a look is enough.
+        if (message === undefined && waiting(line) && found.includes(line)) continue;
         found.push(line);
       }
     }

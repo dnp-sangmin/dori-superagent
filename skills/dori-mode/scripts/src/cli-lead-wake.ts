@@ -1,11 +1,12 @@
 import { basename, join } from "node:path";
-import type { Command } from "./cli-context.ts";
+import { type Command, die } from "./cli-context.ts";
 import { servicesDown } from "./cli-service.ts";
 import { LeadWake, serviceNews } from "./lead-wake.ts";
 import { print } from "./one-line.ts";
 import { run } from "./run.ts";
 
 const SHELL = /^-?(?:sh|ash|bash|dash|zsh|ksh|fish|busybox)$/;
+const INIT = /^(?:systemd|init|launchd)$/;
 
 /**
  * The lead: the nearest process above this one that is not a shell. The parent alone is not enough. A monitor runs
@@ -20,6 +21,8 @@ async function leadPid(): Promise<number> {
   );
   let pid = process.ppid;
   while (SHELL.test(table.get(pid)?.name ?? "")) pid = table.get(pid)?.parent ?? 1;
+  // It died while this one started, and its shell went to the init process.
+  if (INIT.test(table.get(pid)?.name ?? "")) die("lead-wake: no lead runs this");
   return pid;
 }
 

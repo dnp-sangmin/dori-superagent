@@ -1,4 +1,4 @@
-import { writeSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
 
 /**
  * One event, one line. The lead acts on lines, and the owner's come in by the same way: nothing a lane, a tool or a message
@@ -31,6 +31,18 @@ export const lineWriter = (write: (bytes: Buffer, at: number) => number): ((line
       throw e;
     }
   };
+};
+/** Appends whole lines, after ending one that broke off before: a write to a full disk can stop in the middle. */
+export const appendLines = (path: string, text: string): void => {
+  const fd = openSync(path, "a+");
+  try {
+    const size = fstatSync(fd).size;
+    const last = Buffer.alloc(1, 10);
+    if (size > 0) readSync(fd, last, 0, 1, size - 1);
+    appendFileSync(fd, `${last[0] === 10 ? "" : "\n"}${text}`);
+  } finally {
+    closeSync(fd);
+  }
 };
 /** Throws when the line cannot be written: console.log says nothing of a closed pipe or a full disk. */
 export const print = lineWriter((bytes, at) => writeSync(1, bytes, at));
