@@ -76,7 +76,7 @@ const USAGE = `dori <command> [options]
                                        the Dori posted in (any helper), DMs and channels with unread mentions`;
 
 const [command = "", ...rest] = process.argv.slice(2);
-/** What runs on and is read line by line, by the lead or for it. */
+/** What runs on, and the lead reads line by line. */
 const watcher = ["watch", "freshness", "dead-panes", "guard", "inbound", "presence", "lead-wake"].includes(command);
 if (watcher) foldOutput();
 const config = await loadConfig().catch((e: unknown) =>

@@ -157,6 +157,8 @@ Both print `PAUSED` / `RESUMED` and exit 0 on success. A lane in any other state
 ### `dori watch`
 Runs forever. Every 30 seconds it prints each new claim once (`LANE_DONE_CLAIMED`). Claims older than `closeAfterMin` are settled: unpushed or uncommitted work and failing signals turn into objections (`LANE_NOT_DONE`); otherwise the lane is closed (`LANE_CLOSED`). The deadline lives in the registry, so a restart picks up where it left off.
 
+Every long-running command (`watch`, `freshness`, `dead-panes`, `guard`, `inbound`, `presence`, `lead-wake`) prints one line for one event: line breaks and control characters in what a lane, a tool or a message says become spaces. A message keeps them as escapes in its quotes.
+
 ### `dori lead-wake`
 Runs for as long as the lead's session does, as its one monitor when the watchers run as services. Every second it prints the new lines of every `<stateDir>/wake/*.log` (messages only from `inbound*.log` and `slack-rest.log`, errors from `*.err.log` as `ERR <name>`), DMs and mentions first, from where the last lead stopped. The place is kept in `wake/lead.json` and moves one second after the lines were printed, so a lead that dies in between gets them again. A Slack message that the inbound wrote twice is printed once. A newer `dori lead-wake` takes over and ends the older one. It ends with the lead, also behind a pipe. Once a minute it looks at the services of `services.json` and prints `SERVICES_DOWN <names>` when that changes, and `SERVICES_UP` when all are back.
 

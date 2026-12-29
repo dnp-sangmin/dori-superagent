@@ -48,8 +48,8 @@ export const appendLines = (path: string, text: string): void => {
 export const print = lineWriter((bytes, at) => writeSync(1, bytes, at));
 
 /**
- * From here on whatever this process prints is one line: its own events, a runtime's error, a crash. A service writes both
- * streams to the file the lead reads, so for a watcher this is done once, before anything else, and not at each print.
+ * From here on whatever this process prints is one line: its own events, a runtime's error, a refused setting, a crash. Once,
+ * before anything else, and not at each print: one that was forgotten would be the way in.
  */
 export const foldOutput = (): void => {
   for (const to of ["log", "info", "warn", "error"] as const) {
