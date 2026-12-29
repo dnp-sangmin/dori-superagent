@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 
-import { turnOver } from "../../../../src/runtime/herdr/reopened.ts";
-import { descendants, type Proc, stopLeftovers } from "../../../../src/runtime/processes.ts";
+import { jobUnder } from "../../../../src/runtime/herdr/jobs.ts";
+import { busy, turnOver } from "../../../../src/runtime/herdr/reopened.ts";
+import { ALL_PS_ARGV, descendants, type Proc, stopLeftovers } from "../../../../src/runtime/processes.ts";
 import { formatRef, type SessionRef, type SessionRuntime } from "../../../../src/runtime/types.ts";
 import { configPath, fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
@@ -10,7 +11,7 @@ import { type Lane, sessionFields, statusOf } from "./registry.ts";
 import { type Found, isBare, processes, runningAs } from "./restore-plan.ts";
 import { firstWord, waitsFor } from "./restore-word.ts";
 import { iso, runtimesOf } from "./run.ts";
-import { resolveSession } from "./session-id.ts";
+import { resolveSession, sessionDirFor } from "./session-id.ts";
 import { laneLaunchEnv } from "./slack-token.ts";
 
 const POLL_MS = 2_000;
@@ -58,7 +59,13 @@ const clearOld = async (deps: FlowDeps, found: Found): Promise<Proc[]> => {
     throw new Error(`something else runs in ${place} by now`);
   const other = runningAs(now, lane, session, still.pid);
   if (other) throw new Error(`its session is open as pid ${other.pid} too, not only in ${place}`);
-  const ran = [...now.filter((p) => p.pid === still.pid), ...descendants(now, still.pid)];
+  // It can have started a turn, a child task or a command since the wait.
+  const doing = busy(await rts.for(ref).probe(ref));
+  if (doing) throw new Error(`the omo herdr reopened in ${place} is ${doing}`);
+  const last = await processes(run, ALL_PS_ARGV);
+  const job = jobUnder(last, still.pid, sessionDirFor(config.sessionsDir, cwd), session);
+  if (job) throw new Error(`the omo herdr reopened in ${place} is running a command, pid ${job}`);
+  const ran = [...last.filter((p) => p.pid === still.pid), ...descendants(last, still.pid)];
   await rts.for(ref).close(ref);
   return ran;
 };

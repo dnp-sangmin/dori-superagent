@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { captureIo } from "./inbox-setup.ts";
@@ -151,6 +152,31 @@ describe("dori up --resume", () => {
     };
     await upResume({ ...d, exec }, undefined, { sleep: async () => {}, isDirectory: () => true });
     expect(kills).toEqual(["-TERM 1601 pane=false"]);
+  });
+
+  test("a role whose replaced omo still has work under it is left as it is", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dori-up-"));
+    const rule = "─".repeat(12);
+    for (const [row, why] of [
+      [" ⠇ child one · running", /running child tasks$/],
+      ["", /running a command, pid 1601$/],
+    ] as const) {
+      const { w, d, id } = await herdrRestarted(undefined, dir);
+      const screen = ["done.", rule, "❯", rule, row, "~/repo"].join("\n");
+      Object.assign(w.panes.get("w1:p2") ?? {}, { status: "working", screen });
+      mkdirSync(join(dir, "extensions", "terminal"), { recursive: true });
+      const record = JSON.stringify({ backgroundSessions: [{ runtime: { pid: 1601 } }] });
+      writeFileSync(join(dir, "extensions", "terminal", `${id}.json`), record);
+      const table = `101 100 ${w.commands.split("\n")[0]}\n1601 101 bun run build`;
+      const exec: typeof d.exec = async (cmd, argv, options) =>
+        cmd === "ps" && argv.includes("pid=,ppid=,command=")
+          ? { code: 0, stdout: table, stderr: "" }
+          : await d.exec(cmd, argv, options);
+      const [lead] = await upResume({ ...d, exec }, undefined, { sleep: async () => {}, isDirectory: () => true });
+      expect(lead).toMatchObject({ did: "failed", why: expect.stringMatching(why) });
+      expect(w.panes.has("w1:p2")).toBe(true);
+    }
+    rmSync(dir, { recursive: true });
   });
 
   test("a pane whose omo was replaced while its turn was waited for is not closed", async () => {

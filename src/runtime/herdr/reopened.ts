@@ -1,4 +1,4 @@
-import { formatRef, type SessionRef, type SessionRuntime } from "../types.ts";
+import { formatRef, type Probe, type SessionRef, type SessionRuntime } from "../types.ts";
 
 /**
  * The session when `line` is how herdr itself brings an agent back after its server restarts: omo with nothing but the
@@ -7,8 +7,13 @@ import { formatRef, type SessionRef, type SessionRuntime } from "../types.ts";
 export const reopenedSession = (line: string): string | undefined =>
   /(?:^|\/)omo --session .*_([0-9a-f-]{36})\.jsonl$/.exec(line.trim())?.[1];
 
-/** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
-export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
+/** Why an omo is not ended now; undefined for one between turns with nothing under way. */
+export const busy = ({ status, shellInFront, childTasks }: Probe): string | undefined => {
+  // A stopped omo reads idle behind the shell someone works in.
+  if (shellInFront) return "behind a shell";
+  if (childTasks) return "running child tasks";
+  return status === "idle" || status === "done" ? undefined : status;
+};
 
 const POLL_MS = 2_000;
 const TRIES = 15;
@@ -22,11 +27,9 @@ export async function turnOver(
   sleep: (ms: number) => Promise<void>,
 ): Promise<void> {
   for (let i = 0; ; i++) {
-    const { status, shellInFront } = await rt.probe(ref);
-    // A stopped omo reads idle behind the shell someone works in.
-    if (CLOSABLE.has(status) && !shellInFront) return;
-    if (i >= TRIES)
-      throw new Error(`the omo herdr reopened in ${formatRef(ref)} is ${shellInFront ? "behind a shell" : status}`);
+    const doing = busy(await rt.probe(ref));
+    if (doing === undefined) return;
+    if (i >= TRIES) throw new Error(`the omo herdr reopened in ${formatRef(ref)} is ${doing}`);
     await sleep(POLL_MS);
   }
 }

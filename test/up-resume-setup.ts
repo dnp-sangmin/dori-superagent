@@ -30,12 +30,12 @@ export const running = { name: "omo", argv: ["omo", "--append-system-prompt", "d
  * herdr after its server restarted: the lead's pane holds omo with the path of a session file, the duty loop's a shell.
  * `session`: another session than the lead's own.
  */
-export const herdrRestarted = async (session?: string) => {
+export const herdrRestarted = async (session?: string, dir = "/s") => {
   const { w, d, resume } = setup("herdr");
   await resume("/w");
   const id = idIn(w.panes.get("w1:p2")?.ran[0]) ?? "";
   for (const pane of w.panes.values()) Object.assign(pane, { ran: [], foreground: [running] });
-  const argv = ["/opt/omo", "--session", `/s/2026-01-01T00-00-00-000Z_${session ?? id}.jsonl`];
+  const argv = ["/opt/omo", "--session", `${dir}/2026-01-01T00-00-00-000Z_${session ?? id}.jsonl`];
   Object.assign(w.panes.get("w1:p2") ?? {}, { foreground: [{ name: "omo", argv, pid: 9 }] });
   Object.assign(w.panes.get("w1:p4") ?? {}, { foreground: "-bash" });
   let more = "";

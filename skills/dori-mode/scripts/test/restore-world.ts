@@ -56,7 +56,17 @@ export const restoreWorld = () => {
     const line = JSON.stringify({ type: "message", timestamp, message: { role: "user", content: text } });
     writeFileSync(join(dir, `2026-01-01T11-30-00-000Z_${sid(n)}.jsonl`), `${line}\n`);
   };
-  return { state, world, hands, deps, register, sessionFile };
+  /** What omo has on record as started by a session: a persistent monitor, one that is not, a background command. */
+  const started = (n: number, pids: { always?: number; once?: number; job?: number } | "torn") => {
+    const dir = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), "extensions", "terminal");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${sid(n)}.json`);
+    if (pids === "torn") return writeFileSync(path, "{");
+    const entry = (pid?: number, more = {}) => (pid === undefined ? [] : [{ ...more, runtime: { pid } }]);
+    const monitors = [...entry(pids.always, { persistent: true }), ...entry(pids.once, { persistent: false })];
+    writeFileSync(path, JSON.stringify({ monitors, backgroundSessions: entry(pids.job) }));
+  };
+  return { state, world, hands, deps, register, sessionFile, started };
 };
 export type RestoreWorld = ReturnType<typeof restoreWorld>;
 

@@ -1,5 +1,6 @@
 import type { Deps } from "./harness.ts";
-import { reopenedSession, turnOver } from "./runtime/herdr/reopened.ts";
+import { jobUnder } from "./runtime/herdr/jobs.ts";
+import { busy, reopenedSession, turnOver } from "./runtime/herdr/reopened.ts";
 import { descendants, readTable, stopLeftovers } from "./runtime/processes.ts";
 import type { SessionRef, SessionRuntime } from "./runtime/types.ts";
 
@@ -27,12 +28,20 @@ export async function endReopened(
   };
   await turnOver(rt, ref, sleep);
   // Looked at again after the wait: someone can have ended that omo and started another agent there.
-  const { foreground = [] } = await rt.probe(ref);
+  const now = await rt.probe(ref);
+  const { foreground = [] } = now;
   if (!foreground.some(({ argv }) => reopenedSession(argv.join(" ")) === id))
     throw new Error("something else runs in its terminal by now");
+  const doing = busy(now);
+  if (doing) throw new Error(`the omo herdr reopened is ${doing}`);
   const table = await readTable(run);
   if (typeof table === "string") throw new Error(`the processes cannot be read: ${table}`);
-  const ran = table.filter((p) => reopenedSession(p.cmd) === id).flatMap((p) => [p, ...descendants(table, p.pid)]);
+  const agents = table.filter((p) => reopenedSession(p.cmd) === id);
+  for (const { pid, cmd } of agents) {
+    const job = jobUnder(table, pid, /--session (.*)\/[^/]*$/.exec(cmd.trim())?.[1] ?? "", id);
+    if (job) throw new Error(`the omo herdr reopened is running a command, pid ${job}`);
+  }
+  const ran = agents.flatMap((p) => [p, ...descendants(table, p.pid)]);
   await rt.close(ref, "session");
   // A closed omo takes a moment to end.
   for (let i = 0; (await holders(d, id)) > 0; i++) {

@@ -1,17 +1,18 @@
 /** What dori restore has to do, read from the registry, the terminals and the process table. It changes nothing. */
-import { CLOSABLE, reopenedSession } from "../../../../src/runtime/herdr/reopened.ts";
-import { descendants, parseProcs, type Proc } from "../../../../src/runtime/processes.ts";
+import { jobUnder } from "../../../../src/runtime/herdr/jobs.ts";
+import { busy, reopenedSession } from "../../../../src/runtime/herdr/reopened.ts";
+import { ALL_PS_ARGV, descendants, parseProcs, type Proc } from "../../../../src/runtime/processes.ts";
 import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
 import { type ChosenRuntimes, type Runner, runtimesOf } from "./run.ts";
-import { AGENT, PS_ARGV, resolveSession } from "./session-id.ts";
+import { AGENT, PS_ARGV, resolveSession, sessionDirFor } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
 
 /** This user's processes, all or none: with a part of them a session that an agent holds would read as free. */
-export const processes = async (run: Runner): Promise<Proc[]> => {
-  const { code, out, err } = await run(PS_ARGV);
+export const processes = async (run: Runner, argv: readonly string[] = PS_ARGV): Promise<Proc[]> => {
+  const { code, out, err } = await run(argv);
   const table = parseProcs(out);
   if (code !== 0 || table.length === 0) throw new Error(`the processes cannot be read: ${err || `ps exited ${code}`}`);
   return table;
@@ -89,10 +90,20 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
       if (hit.id !== session)
         return { doubt: "an omo herdr reopened runs there, in a session that is not surely the lane's" };
       // By the probe, which looks at the screen: herdr calls an omo with live monitors `working` between turns too.
-      const seen = await rts.for(ref).probe(ref);
-      // A stopped omo reads idle behind the shell someone works in.
-      const doing = status === undefined ? "not made out" : seen.shellInFront ? "behind a shell" : seen.status;
-      return CLOSABLE.has(doing)
+      const job =
+        hit.pid === undefined
+          ? undefined
+          : jobUnder(
+              await processes(run, ALL_PS_ARGV),
+              hit.pid,
+              sessionDirFor(config.sessionsDir, cwdOf(lane)),
+              hit.id,
+            );
+      const doing =
+        status === undefined
+          ? "not made out"
+          : (busy(await rts.for(ref).probe(ref)) ?? (job && `running a command, pid ${job}`));
+      return doing === undefined
         ? { bare: hit.pid }
         : { doubt: `runs without its flags and is ${doing}`, passing: true };
     }
