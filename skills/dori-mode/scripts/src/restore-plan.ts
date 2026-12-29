@@ -1,15 +1,16 @@
 /** What dori restore has to do, read from the registry, the terminals and the process table. It changes nothing. */
-import { AGENT_SESSION_KINDS, formatRef, type SessionRef } from "../../../../src/runtime/types.ts";
+import { AGENT_SESSION_KINDS, formatRef, type Probe, type SessionRef } from "../../../../src/runtime/types.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { laneSession, sessionElsewhere, sessionNamesLane } from "./goal-record.ts";
 import { type Lane, RESERVED_LANE_KEY, sessionOf, statusOf } from "./registry.ts";
+import { jobUnder } from "./restore-jobs.ts";
 import { type ChosenRuntimes, type Runner, runtimesOf } from "./run.ts";
-import { AGENT, descendants, parseProcs, type Proc, PS_ARGV, resolveSession } from "./session-id.ts";
+import { AGENT, ALL_PS_ARGV, descendants, parseProcs, type Proc, PS_ARGV, resolveSession } from "./session-id.ts";
 import { statusLookup } from "./sessions.ts";
 
 /** This user's processes, all or none: with a part of them a session that an agent holds would read as free. */
-export const processes = async (run: Runner): Promise<Proc[]> => {
-  const { code, out, err } = await run(PS_ARGV);
+export const processes = async (run: Runner, argv: readonly string[] = PS_ARGV): Promise<Proc[]> => {
+  const { code, out, err } = await run(argv);
   const table = parseProcs(out);
   if (code !== 0 || table.length === 0) throw new Error(`the processes cannot be read: ${err || `ps exited ${code}`}`);
   return table;
@@ -41,8 +42,13 @@ export const isBare = (ref: SessionRef, table: readonly Proc[], pid: number | un
   ref.runtime === "herdr" &&
   /(?:^|\/)omo --session .+\.jsonl$/.test(table.find((p) => p.pid === pid)?.cmd.trim() ?? "");
 
-/** An agent between turns, by the runtime's own word. Anything else may be a turn, and is not closed. */
-export const CLOSABLE: ReadonlySet<string> = new Set(["idle", "done"]);
+/** Why an omo is not ended now; undefined for one between turns with nothing under way. */
+export const busy = ({ status, shellInFront, childTasks }: Probe): string | undefined => {
+  // A stopped omo reads idle behind the shell someone works in.
+  if (shellInFront) return "behind a shell";
+  if (childTasks) return "running child tasks";
+  return status === "idle" || status === "done" ? undefined : status;
+};
 
 /** `ref`: the lane's old pane. */
 export type Found = { readonly lane: Lane; readonly ref: SessionRef; readonly session: string };
@@ -95,10 +101,15 @@ export const planRestore = async (deps: FlowDeps, options: RestoreOptions): Prom
       if (hit.id !== session)
         return { doubt: "an omo herdr reopened runs there, in a session that is not surely the lane's" };
       // By the probe, which looks at the screen: herdr calls an omo with live monitors `working` between turns too.
-      const seen = await rts.for(ref).probe(ref);
-      // A stopped omo reads idle behind the shell someone works in.
-      const doing = status === undefined ? "not made out" : seen.shellInFront ? "behind a shell" : seen.status;
-      return CLOSABLE.has(doing)
+      const job =
+        hit.pid === undefined
+          ? undefined
+          : jobUnder(await processes(run, ALL_PS_ARGV), hit.pid, { ...config, cwd: cwdOf(lane), session: hit.id });
+      const doing =
+        status === undefined
+          ? "not made out"
+          : (busy(await rts.for(ref).probe(ref)) ?? (job && `running a command, pid ${job}`));
+      return doing === undefined
         ? { bare: hit.pid }
         : { doubt: `runs without its flags and is ${doing}`, passing: true };
     }

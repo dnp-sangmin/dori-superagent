@@ -30,6 +30,41 @@ test("a pane whose omo was replaced during the wait is not closed", async () => 
   expect(starts(w)).toEqual([]);
 });
 
+test("a child task that starts while the pane is checked keeps it open", async () => {
+  await w.register(lane(1));
+  const rule = "─".repeat(12);
+  const pane = { id: "w1:p1", cmd: bare(1), status: "idle", screen: "" };
+  const d = herdr(w, [pane]);
+  let made = 0;
+  const run: Runner = async (argv, opts) => {
+    if (argv[2] === "create") made++;
+    // The process table is read again once the wait is over.
+    if (made > 0 && argv[0] === "ps" && argv[1] === "-U" && ++made > 2)
+      Object.assign(pane, { status: "working", screen: ["x", rule, "❯", rule, " ⠇ child · running", "~"].join("\n") });
+    return d.run(argv, opts);
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.lines[0]).toBe("LEFT lane-1: the omo herdr reopened in herdr:w1:p1 is running child tasks");
+  expect(done(w, "close")).toEqual(["w1:p51"]);
+});
+
+test("a command that starts while the pane is checked keeps it open", async () => {
+  await w.register(lane(1));
+  w.started(1, { job: 1601 });
+  const d = herdr(w, [{ id: "w1:p1", cmd: bare(1) }]);
+  let tables = -1;
+  const run: Runner = async (argv, opts) => {
+    if (argv[2] === "create") tables = 0;
+    // Only the last table before the close shows it.
+    if (tables >= 0 && argv[0] === "ps" && argv[1] === "-A" && ++tables === 1)
+      w.hands.table = "1601 1501 bun run build";
+    return d.run(argv, opts);
+  };
+  const r = await restoreLanes({ ...d, run });
+  expect(r.lines[0]).toBe("LEFT lane-1: the omo herdr reopened in herdr:w1:p1 is running a command, pid 1601");
+  expect(done(w, "close")).toEqual(["w1:p51"]);
+});
+
 test("an agent herdr puts back after the lane was opened is named by this run and by the next", async () => {
   await w.register(lane(1));
   const panes: { id: string; cmd?: string }[] = [{ id: "w1:p1" }];
